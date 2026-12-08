@@ -126,31 +126,36 @@ class AvatarMorphs(AbstractContextManager):
         if len(data)>MAX_BYTES:raise ValueError('Blendshape data exceeds 64 MiB')
         return data
 
-def animated_targets(arm):
-    from . import fcurves
+def animated_targets(arm, scene=None, *, check_geometry=True):
+    from . import active_nla_clips, fcurves
+    from .avatar_export import bound_meshes
+    scene = scene if scene is not None else bpy.context.scene
     result=[]
-    for obj in bpy.context.scene.objects:
-        if obj.type!='MESH' or not (obj.find_armature()==arm or obj.parent==arm) or not obj.data.shape_keys:continue
+    for obj in bound_meshes(scene, arm):
+        if not obj.data.shape_keys:continue
         keys=obj.data.shape_keys;ad=keys.animation_data
         if not ad:continue
-        curves={c.data_path:c for c in fcurves(ad.action,getattr(ad,'action_slot',None))} if ad.action else {}
+        curves={c.data_path:c for c in fcurves(ad.action,getattr(ad,'action_slot',None))
+                if not c.mute and not getattr(c.group,'mute',False)}
         # Pose-driven body correctors are optional; explicitly animated shape
         # curves remain fast and are always exported. Property-driven facial
         # controls are sampled when explicitly requested along with drivers.
-        driven={c.data_path for c in ad.drivers if not c.mute} if getattr(bpy.context.scene,'avatar_action_morph_drivers',False) else set()
-        nla=ad.use_nla and any(not t.mute and len(t.strips) for t in ad.nla_tracks)
+        driven={c.data_path for c in ad.drivers if not c.mute} if scene.avatar_action_morph_drivers else set()
+        nla_paths={c.data_path for strip in active_nla_clips(ad)
+                   for c in fcurves(strip.action,getattr(strip,'action_slot',None))
+                   if not c.mute and not getattr(c.group,'mute',False)}
+        evaluated = ad.use_tweak_mode or ad.action_blend_type != 'REPLACE' or ad.action_influence != 1
         for key in list(keys.key_blocks)[1:]:
             path=key.path_from_id('value');curve=curves.get(path)
-            if key.mute or (curve is not None and curve.mute):continue
-            if not curve and path not in driven and not nla:continue
-            if not np.any(np.abs(_coords(key)-_coords(key.relative_key))>1e-7):continue
-            result.append((descriptor(obj,key),key,curve,path in driven or nla))
+            if key.mute or (not curve and path not in driven and path not in nla_paths):continue
+            if check_geometry and not np.any(np.abs(_coords(key)-_coords(key.relative_key))>1e-7):continue
+            result.append((descriptor(obj,key),key,curve,evaluated or path in driven or path in nla_paths))
     if len(result)>MAX_TARGETS:raise ValueError('Maximum 256 animated shape keys')
     return result
 
 class ActionMorphs:
-    def __init__(self,arm,count):
-        self.rows=animated_targets(arm);self.scene=any(row[3] for row in self.rows);self.data=bytearray()
+    def __init__(self,arm,count,scene=None):
+        self.rows=animated_targets(arm,scene);self.scene=any(row[3] for row in self.rows);self.data=bytearray()
         if len(self.rows)*count*4>TRACK_LIMIT:raise ValueError('Morph animation exceeds 16 MiB; reduce duration or sample rate.')
     def sample(self,frame):
         for descriptor,key,curve,complex_ in self.rows:

@@ -457,6 +457,10 @@ def physics_tip(bone, chain_names):
 def export_physics(arm, bones, names, globals_, conversion, unit_scale, protected):
     """Convert Blender units, aliases and native roll into normalized NZM bone frames."""
     chains=[];colliders=[];collider_names={};used=set();factor=conversion.to_scale().x
+    ancestry = {bone.name: {bone.name, *(parent.name for parent in bone.parent_recursive)}
+                for bone in bones}
+    protected_ancestors = set().union(*(ancestry[name] for name in protected if name in ancestry))
+    avatar_world = conversion @ arm.matrix_world
     for c in arm.avatar_physics_colliders:
         if not c.enabled:continue
         if not c.name.strip() or len(c.name)>80 or c.name in collider_names:raise ValueError('Physics: unique collider names required')
@@ -477,17 +481,16 @@ def export_physics(arm, bones, names, globals_, conversion, unit_scale, protecte
         if any(n not in arm.data.bones for n in ignored):raise ValueError('Physics: ignored bone does not exist')
         selected=[]
         for bone in bones:
-            ancestry={p.name for p in (bone,*bone.parent_recursive)}
-            if (bone.name==c.root or c.children and c.root in ancestry) and not ignored.intersection(ancestry):selected.append(bone)
+            parents = ancestry[bone.name]
+            if (bone.name==c.root or c.children and c.root in parents) and ignored.isdisjoint(parents):selected.append(bone)
         if not selected:raise ValueError('Physics: empty chain '+c.name)
-        depths={b.name:len(b.parent_recursive)-len(arm.data.bones[c.root].parent_recursive) for b in selected}
+        depths={b.name:len(ancestry[b.name])-len(ancestry[c.root]) for b in selected}
         depth_max=max(depths.values())
         selected=[b for b in selected if depths[b.name]>=c.anchor_levels]
         if not selected:raise ValueError('Physics: all bones anchored in '+c.name+'; reduce Anchored levels (0 for one bone)')
         for bone in selected:
             if bone.name in used:raise ValueError('Physics: overlapping chains at '+bone.name)
-            descendants={b.name for b in bones if bone.name in {p.name for p in (b,*b.parent_recursive)}}
-            if protected.intersection(descendants):raise ValueError('Physics: chain would move humanoid bone below '+bone.name)
+            if bone.name in protected_ancestors:raise ValueError('Physics: chain would move humanoid bone below '+bone.name)
             used.add(bone.name)
         links=_names(c.colliders)
         if any(n not in collider_names for n in links):raise ValueError('Physics: unknown collider name in '+c.name)
@@ -495,13 +498,14 @@ def export_physics(arm, bones, names, globals_, conversion, unit_scale, protecte
         if len(set(indices))!=len(indices):raise ValueError('Physics: duplicate collider names in '+c.name)
         if not c.collision:indices=[]
         links=[]
+        chain_names = set(depths)
         for b in selected:
-            endpoint=globals_[b.name].inverted() @ (conversion @ arm.matrix_world @ b.matrix_local @ physics_tip(b,set(depths)))
+            endpoint=globals_[b.name].inverted() @ (avatar_world @ b.matrix_local @ physics_tip(b,chain_names))
             if endpoint.length<.001:raise ValueError('Physics: zero-length bone '+b.name)
             links.append(dict(bone=names[b.name],tip=list(endpoint),motion=motion_at(c,depths[b.name],depth_max)))
         chains.append(dict(name=c.name,bones=links,pull=c.pull,spring=c.spring,stiffness=c.stiffness,gravity=c.gravity,gravityFalloff=c.falloff,immobile=c.immobile,radius=c.radius*unit_scale,maxAngle=c.angle*180/3.141592653589793,colliders=indices,anchorLevels=c.anchor_levels,baseMotion=c.base_motion,tipMotion=c.tip_motion))
         if chains[-1]['radius']>20:raise ValueError('Physics: bone radius exceeds 20 exported cm')
-    affected={names[b.name] for b in bones if used.intersection(p.name for p in (b,*b.parent_recursive))}
+    affected={names[b.name] for b in bones if not used.isdisjoint(ancestry[b.name])}
     if any(c['bone'] in affected for c in colliders):raise ValueError('Physics: attach colliders to body bones outside simulated chains')
     if len(chains)>64 or len(colliders)>64 or len(used)>256 or sum(len(c['bones'])*len(c['colliders']) for c in chains)>4096:raise ValueError('Physics budget: 64 chains/colliders, 256 bones, 4096 pairs')
     pins=[]

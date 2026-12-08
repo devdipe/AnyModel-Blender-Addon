@@ -55,18 +55,19 @@ def auto_detect(arm):
  meshes=[o for o in bpy.context.scene.objects if o.type=='MESH' and o.find_armature()==arm and o.data.shape_keys]
  def score(o):
   names={k.name.lower() for k in o.data.shape_keys.key_blocks}
-  return sum(n in names for n in ['vrc.v_aa','vrc.v_oh','vrc.v_ch','a mouth','o mouth','close eyes','blink'])+10*bool(re.search('head|face|顔',o.name,re.I))
+  return sum(n in names for n in ['vrc.v_aa','vrc.v_oh','vrc.v_ch','a mouth','o mouth','close eyes','eyes_closed','blink'])+10*bool(re.search('head|face|顔',o.name,re.I))
  if not s.face_mesh and meshes:s.face_mesh=max(meshes,key=score)
  if not s.eyelid_mesh:s.eyelid_mesh=s.face_mesh
  for prop,aliases in {'mouth_a':['vrc.v_aa','A Mouth','あ','Ah','A'],'mouth_o':['vrc.v_oh','O Mouth','お','Oh','O'],
-  'mouth_ch':['vrc.v_ch','CH','Ch','I Mouth','い'],'blink':['Close Eyes','blink','まばたき','EYE CLOSED','vrc.blink'],
+  'mouth_ch':['vrc.v_ch','CH','Ch','I Mouth','い'],'blink':['Close Eyes','eyes_closed','blink','まばたき','EYE CLOSED','vrc.blink'],
   'blink_left':['Close Eyes L','blink_left','ウィンク','EYE CLOSED L'],'blink_right':['Close Eyes R','blink_right','ウィンク右','EYE CLOSED R']}.items():
   obj=s.face_mesh if prop.startswith('mouth') else s.eyelid_mesh
   if not obj:continue
   old=_key(obj,getattr(s,prop),False)
   if _nonempty(old):continue
+  names_by_case={key.name.casefold():key for key in obj.data.shape_keys.key_blocks} if obj.data.shape_keys else {}
   for name in aliases:
-   key=_key(obj,name,False)
+   key=names_by_case.get(name.casefold())
    if _nonempty(key):setattr(s,prop,key.name);break
  return dict(left=s.left,right=s.right,mesh=s.face_mesh.name if s.face_mesh else '')
 

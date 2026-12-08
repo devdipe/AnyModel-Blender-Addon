@@ -59,8 +59,10 @@ class BakedSampler:
             ad=obj.animation_data
             if _driven(ad) or ad and ad.use_nla and len(ad.nla_tracks):raise ValueError('Driven/NLA visibility')
             if ad and ad.action:
+                if ad.use_tweak_mode or ad.action_blend_type != 'REPLACE' or ad.action_influence != 1:
+                    raise ValueError('Nonstandard visibility Action blend')
                 for fc in fcurves(ad.action,getattr(ad,'action_slot',None)):
-                    if not fc.mute and fc.data_path in fields:curves[fc.data_path]=fc
+                    if not fc.mute and not getattr(fc.group,'mute',False) and fc.data_path in fields:curves[fc.data_path]=fc
             self.visibility.append((str(obj.get('avatar_mesh',obj.name)),obj.avatar_track_visibility,fields,curves))
 
     def sample(self,frame):

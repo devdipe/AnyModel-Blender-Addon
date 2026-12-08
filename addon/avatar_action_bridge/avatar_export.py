@@ -47,8 +47,10 @@ def aliases(role):
         if match:
             finger, segment = match.groups()
             for token in [finger, 'Pinky' if finger == 'Little' else finger]:
+                joint = ('Proximal', 'Intermediate', 'Distal')[int(segment)-1]
                 result += [side+'Hand'+token+segment, token+'_'+segment.zfill(2)+'_'+short,
-                           token+segment+'.'+short, 'J_Bip_'+short+'_'+token+segment]
+                           token+segment+'.'+short, 'J_Bip_'+short+'_'+token+segment,
+                           token+'_'+joint+'_'+short, side+token+joint]
     return {normalized(value) for value in result}
 
 
@@ -58,17 +60,26 @@ def all_roles():
 
 
 def mapping_for(scene, arm):
+    canonical, by_name = {}, {}
+    for bone in arm.data.bones:
+        canonical.setdefault(str(bone.get('avatar_bone', bone.name)), []).append(bone.name)
+        by_name.setdefault(normalized(bone.name), []).append(bone.name)
     result = {}
     for role in all_roles():
-        candidates = [b.name for b in arm.data.bones if str(b.get('avatar_bone', b.name)) == role]
+        candidates = canonical.get(role, [])
         if not candidates:
-            candidates = [b.name for b in arm.data.bones if normalized(b.name) in aliases(role)]
+            candidates = [name for alias in aliases(role) for name in by_name.get(alias, ())]
         if len(candidates) == 1:
             result[role] = candidates[0]
     for item in scene.avatar_humanoid_map:
         if item.bone and item.bone in arm.data.bones:
             result[item.role] = item.bone
     return result
+
+
+def bound_meshes(scene, arm):
+    return [obj for obj in scene.objects if obj.type == 'MESH'
+            and (obj.find_armature() == arm or obj.parent == arm)]
 
 
 def ordered_bones(arm):
@@ -442,7 +453,7 @@ def export_avatar(context, filepath):
         context.view_layer.objects.active=active
     try:
         arm=armature_for(context)
-        meshes=[o for o in context.scene.objects if o.type=='MESH' and (o.find_armature()==arm or o.parent==arm)]
+        meshes = bound_meshes(context.scene, arm)
         with AvatarMorphs(meshes) as morphs:
             result=_export_avatar(context,filepath,morphs)
             result.update(morphTargets=len(morphs.targets),sparseMorphVertices=morphs.entries,morphProjection=morphs.projected)
@@ -454,11 +465,7 @@ def export_avatar(context, filepath):
         if mode!='OBJECT':bpy.ops.object.mode_set(mode='EDIT' if mode.startswith('EDIT') else mode)
         context.view_layer.objects.active=active
 
-def _export_avatar(context, filepath, morphs):
-    from . import physics_preview
-    physics_preview.stop()
-    from . import armature_for
-    scene, arm = context.scene, armature_for(context)
+def validate_rig(scene, arm):
     if arm.library or arm.data.library:raise ValueError('Make the linked armature local before exporting an editable avatar.')
     mapping = mapping_for(scene, arm)
     missing = [role for role in REQUIRED if role not in mapping]
@@ -484,7 +491,7 @@ def _export_avatar(context, filepath, morphs):
     scales = arm.matrix_world.to_scale()
     if min(scales) <= 0 or max(scales)-min(scales) > max(scales)*.001 or arm.matrix_world.determinant() <= 0:
         raise ValueError('Apply non-uniform/mirrored armature object scale before exporting.')
-    meshes = [o for o in scene.objects if o.type == 'MESH' and (o.find_armature() == arm or o.parent == arm)]
+    meshes = bound_meshes(scene, arm)
     if len({str(o.get('avatar_mesh',o.name)) for o in meshes})!=len(meshes):raise ValueError('Duplicate avatar_mesh aliases.')
     if not meshes:
         raise ValueError('No meshes bound/parented to the selected armature.')
@@ -493,6 +500,33 @@ def _export_avatar(context, filepath, morphs):
         raise ValueError('Use a Latin Avatar ID, for example my_avatar.')
     profile = 'custom_'+slug
     if len(scene.avatar_model_name.strip())>80:raise ValueError('Avatar name must be at most 80 characters.')
+    reverse_map = {name: role for role, name in mapping.items()}
+    names = {b.name: reverse_map.get(b.name, str(b.get('avatar_bone', b.name))) for b in bones}
+    if len(set(names.values())) != len(bones):
+        raise ValueError('Bone aliases collide with another bone name. Rename the unmapped bone.')
+    return mapping, bones, meshes, scales, slug, profile, names
+
+
+def skin_weights(vertex, groups, fallback):
+    weights = sorted(((groups[g.group], g.weight) for g in vertex.groups
+                      if groups.get(g.group) is not None and g.weight > .00001),
+                     key=lambda pair: -pair[1])[:4]
+    if not weights:
+        weights = [(fallback, 1)]
+    amount = sum(weight for _, weight in weights)
+    bone_ids = [index for index, _ in weights]
+    quantized = [round(weight / amount * 255) for _, weight in weights]
+    quantized[0] += 255 - sum(quantized)
+    bone_ids += [bone_ids[0]] * (4-len(bone_ids))
+    quantized += [0] * (4-len(quantized))
+    return bone_ids, quantized
+
+
+def _export_avatar(context, filepath, morphs):
+    from . import armature_for, physics_preview
+    physics_preview.stop()
+    scene, arm = context.scene, armature_for(context)
+    mapping, bones, meshes, scales, slug, profile, names = validate_rig(scene, arm)
     original_pose = arm.data.pose_position;temporary_modifiers = []
     target = Path(filepath).with_suffix('.mcavatar');target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_suffix('.mcavatar.tmp')
@@ -515,10 +549,6 @@ def _export_avatar(context, filepath, morphs):
         factor = scene.avatar_model_height*100/(high-low)
         conversion = Matrix.Scale(factor, 4) @ basis @ Matrix.Translation(-origin)
         unit_scale = factor*scales.x
-        reverse_map = {name: role for role, name in mapping.items()}
-        names = {b.name: reverse_map.get(b.name, str(b.get('avatar_bone',b.name))) for b in bones}
-        if len(set(names.values())) != len(bones):
-            raise ValueError('Bone aliases collide with another bone name. Rename the unmapped bone.')
         space = dict(version=1, profile=profile, conversion=[list(row) for row in conversion], unitScale=unit_scale, bones={})
         globals_ = {b.name: engine_matrix(space, arm.matrix_world, b.matrix_local) for b in bones}
         for b in bones:
@@ -527,8 +557,13 @@ def _export_avatar(context, filepath, morphs):
             space['bones'][b.name]['global'] = space['bones'][b.name].pop('global_')
         ids = {b.name: i for i, b in enumerate(bones)}
         estimate = 0
+        depsgraph = context.evaluated_depsgraph_get()
         for obj in meshes:
-            ev = obj.evaluated_get(context.evaluated_depsgraph_get());mesh = ev.to_mesh()
+            # Shape keys and the rest-pose armature preserve topology.
+            if all(not modifier.show_viewport or modifier.type == 'ARMATURE' for modifier in obj.modifiers):
+                estimate += sum(max(0, polygon.loop_total-2) for polygon in obj.data.polygons)
+                continue
+            ev = obj.evaluated_get(depsgraph);mesh = ev.to_mesh()
             try:mesh.calc_loop_triangles();estimate += len(mesh.loop_triangles)
             finally:ev.to_mesh_clear()
         ratio = min(1, scene.avatar_model_triangles/max(1, estimate))
@@ -539,38 +574,55 @@ def _export_avatar(context, filepath, morphs):
             context.view_layer.update()
         with tempfile.TemporaryDirectory(prefix='avatar_model_') as directory:
             directory = Path(directory);texture_cache = {};chunks = [];visibility = {};total = 0;deforming = 0;skipped_textures=[]
+            depsgraph = context.evaluated_depsgraph_get()
+            hips = ids[mapping['Hips']]
+            pack_vertex = struct.Struct('<8f4H4B').pack
             for obj in meshes:
                 mesh_name=str(obj.get('avatar_mesh',obj.name))
                 visibility[mesh_name] = not obj.hide_render and obj.visible_get(view_layer=context.view_layer)
-                ev = obj.evaluated_get(context.evaluated_depsgraph_get());mesh = ev.to_mesh(preserve_all_data_layers=True, depsgraph=context.evaluated_depsgraph_get())
+                ev = obj.evaluated_get(depsgraph);mesh = ev.to_mesh(preserve_all_data_layers=True, depsgraph=depsgraph)
                 try:
                     mesh.calc_loop_triangles();transform = conversion @ obj.matrix_world
                     normal_transform = transform.to_3x3().inverted().transposed()
                     morph_vertices=morphs.evaluated(obj,mesh,transform,normal_transform)
                     groups = {g.index: ids.get(g.name) for g in obj.vertex_groups}
-                    parts = {}
+                    parts, material_parts, vertex_cache, normals = {}, {}, {}, {}
+                    fallback = ids.get(obj.parent_bone, hips) if obj.parent_type == 'BONE' else hips
+                    slots, vertices, loops, corner_normals = mesh.materials, mesh.vertices, mesh.loops, mesh.corner_normals
+                    zero_uv = (0.0, 0.0)
                     for tri in mesh.loop_triangles:
-                        mat = obj.material_slots[tri.material_index].material if tri.material_index < len(obj.material_slots) else None
-                        filename, uv_name, textured = _texture(mat, texture_cache, directory,int(scene.avatar_model_texture_size),skipped_textures)
-                        uv_layer = mesh.uv_layers.get(uv_name) if uv_name else mesh.uv_layers.active
-                        if textured and uv_layer is None:
-                            raise ValueError('Image-textured mesh has no UV map: '+obj.name)
-                        output = parts.setdefault(filename, bytearray())
+                        part = material_parts.get(tri.material_index)
+                        if part is None:
+                            # Include object-level overrides and modifier-added material slots.
+                            mat = ev.material_slots[tri.material_index].material if tri.material_index < len(ev.material_slots) else (
+                                slots[tri.material_index] if tri.material_index < len(slots) else None)
+                            filename, uv_name, textured = _texture(mat, texture_cache, directory,int(scene.avatar_model_texture_size),skipped_textures)
+                            uv_layer = mesh.uv_layers.get(uv_name) if uv_name else mesh.uv_layers.active
+                            if textured and uv_layer is None:
+                                raise ValueError('Image-textured mesh has no UV map: '+obj.name)
+                            part = (uv_layer.data if uv_layer else None, parts.setdefault(filename, bytearray()), (obj.name, filename))
+                            material_parts[tri.material_index] = part
+                        uv_data, output, morph_part = part
                         for loop_index in tri.loops:
-                            loop = mesh.loops[loop_index];v = mesh.vertices[loop.vertex_index]
-                            p = transform @ v.co
-                            normal = normal_transform @ mesh.corner_normals[loop_index].vector;normal.normalize()
-                            uv = uv_layer.data[loop_index].uv if uv_layer else Vector((0, 0))
-                            weights = sorted([(groups[g.group], g.weight) for g in v.groups if groups.get(g.group) is not None and g.weight > .00001], key=lambda value: -value[1])[:4]
-                            if not weights:
-                                fallback = ids.get(obj.parent_bone, ids[mapping['Hips']]) if obj.parent_type == 'BONE' else ids[mapping['Hips']]
-                                weights = [(fallback, 1)]
-                            if any(index!=ids[mapping['Hips']] and weight>.001 for index,weight in weights):deforming+=1
-                            amount = sum(w for _, w in weights);bone_ids = [i for i, _ in weights];quantized = [round(w/amount*255) for _, w in weights]
-                            quantized[0] += 255-sum(quantized)
-                            bone_ids += [bone_ids[0]]*(4-len(bone_ids));quantized += [0]*(4-len(quantized))
-                            morphs.vertex(morph_vertices.get(loop.vertex_index,()),(obj.name,filename),len(output)//44)
-                            output.extend(struct.pack('<8f4H4B', *p, *normal, float(uv.x), 1-float(uv.y), *bone_ids, *quantized));total += 1
+                            index = loops[loop_index].vertex_index
+                            vertex = vertex_cache.get(index)
+                            if vertex is None:
+                                v = vertices[index]
+                                bone_ids, quantized = skin_weights(v, groups, fallback)
+                                deforming += any(i != hips and w > 0 for i, w in zip(bone_ids, quantized))
+                                vertex = (transform @ v.co, bone_ids, quantized, morph_vertices.get(index, ()))
+                                vertex_cache[index] = vertex
+                            p, bone_ids, quantized, morph_delta = vertex
+                            normal = normals.get(loop_index)
+                            if normal is None:
+                                normal = normal_transform @ corner_normals[loop_index].vector
+                                normal.normalize()
+                                normals[loop_index] = normal
+                            u, v = uv_data[loop_index].uv if uv_data is not None else zero_uv
+                            if morph_delta:
+                                morphs.vertex(morph_delta, morph_part, len(output)//44)
+                            output.extend(pack_vertex(*p, *normal, u, 1-v, *bone_ids, *quantized))
+                    total += len(mesh.loop_triangles) * 3
                     for filename, data in parts.items():
                         morphs.finish_part((obj.name,filename),len(chunks))
                         chunks.append((mesh_name, filename, data))
@@ -602,12 +654,32 @@ def _export_avatar(context, filepath, morphs):
             face=export_face(arm,names)
             if face:manifest['face']=face
             manifest['physics']=export_physics(arm,bones,names,globals_,conversion,unit_scale,set(mapping.values()))
+            preserved_user_entries = []
+            icon_bytes = _prepare_avatar_icon(scene, directory)
+            if icon_bytes:
+                manifest['icon'] = 'icon.png'
+            if target.is_file():
+                try:
+                    with zipfile.ZipFile(target, 'r') as existing:
+                        for info in existing.infolist():
+                            if info.is_dir():
+                                continue
+                            if info.filename == 'wheel_layout.json' or info.filename.startswith('wheel_icons/'):
+                                preserved_user_entries.append((info.filename, existing.read(info.filename)))
+                            elif not icon_bytes and info.filename in ('icon.png', 'logo.png'):
+                                preserved_user_entries.append((info.filename, existing.read(info.filename)))
+                                manifest['icon'] = info.filename
+                except Exception:
+                    preserved_user_entries = []
             with zipfile.ZipFile(temporary, 'w', zipfile.ZIP_DEFLATED) as package:
                 package.writestr('avatar.json', json.dumps(manifest, ensure_ascii=False).encode('utf-8'))
                 package.writestr('model.nzm', binary.getvalue())
                 if morph_binary:package.writestr('morphs.bin',morph_binary)
+                if icon_bytes:package.writestr('icon.png', icon_bytes)
                 for filename in textures:package.write(directory/filename, 'textures/'+filename)
                 _base_animations(bones, space, package)
+                for uname, udata in preserved_user_entries:
+                    package.writestr(uname, udata)
                 package.writestr('README.txt', 'Place this .mcavatar in config/AnyModel/custom/<your avatar folder>/, then G > Avatars. Base AVANIM files are copied once beside the package and can be replaced live.\n')
             os.replace(temporary, target)
         # Only metadata is attached to the rig. Native bone names, weights and Actions stay editable.
@@ -620,6 +692,34 @@ def _export_avatar(context, filepath, morphs):
         for obj, modifier in temporary_modifiers:obj.modifiers.remove(modifier)
         arm.data.pose_position = original_pose;context.view_layer.update()
         if temporary.exists():temporary.unlink()
+
+
+def _prepare_avatar_icon(scene, directory):
+    raw_path = (getattr(scene, 'avatar_model_icon', '') or '').strip()
+    if not raw_path:
+        return None
+    src = Path(bpy.path.abspath(raw_path))
+    if not src.is_file():
+        raise ValueError('Avatar logo file not found: ' + str(src))
+    data = src.read_bytes()
+    # Fast path: already a reasonably sized PNG
+    if data.startswith(b'\x89PNG\r\n\x1a\n') and len(data) <= 2 * 1024 * 1024:
+        w, h = struct.unpack('>II', data[16:24])
+        if 1 <= w <= 512 and 1 <= h <= 512:
+            return data
+    # Convert / resize via Blender image datablock to a clean 256x256 PNG
+    img = None
+    try:
+        img = bpy.data.images.load(str(src), check_existing=False)
+        img.scale(256, 256)
+        out = Path(directory) / '_avatar_icon.png'
+        img.filepath_raw = str(out)
+        img.file_format = 'PNG'
+        img.save()
+        return out.read_bytes()
+    finally:
+        if img is not None:
+            bpy.data.images.remove(img)
 
 
 class AVATAR_PG_bone_map(bpy.types.PropertyGroup):
@@ -640,6 +740,58 @@ class AVATAR_OT_auto_map(bpy.types.Operator):
             self.report({'INFO'}, 'Mapped '+str(sum(role in mapping for role in REQUIRED))+'/'+str(len(REQUIRED))+' required bones')
             return {'FINISHED'}
         except Exception as ex:self.report({'ERROR'}, str(ex));return {'CANCELLED'}
+
+
+class AVATAR_OT_check_model(bpy.types.Operator):
+    bl_idname = 'avatar_model.check_setup'
+    bl_label = 'Check Avatar Setup'
+    bl_description = 'Check the rig, geometry, shape keys and texture sources without building a package'
+
+    def invoke(self, context, event):
+        from . import armature_for
+        self.lines = []
+        try:
+            arm = armature_for(context)
+            mapping, bones, meshes, *_ = validate_rig(context.scene, arm)
+            self.lines.append(('CHECKMARK', f'{arm.name}: {len(mapping)} humanoid roles, {len(bones)} bones'))
+            triangles = sum(max(0, face.loop_total-2) for obj in meshes for face in obj.data.polygons)
+            self.lines.append(('MESH_DATA', f'{len(meshes)} meshes, {triangles:,} source triangles'))
+            if triangles > context.scene.avatar_model_triangles:
+                self.lines.append(('INFO', 'Source triangles exceed the budget. Export can simplify geometry.'))
+            seen = set()
+            for obj in meshes:
+                keys = obj.data.shape_keys
+                if keys and len(keys.key_blocks) > 1 and not keys.use_relative:
+                    self.lines.append(('ERROR', f'Convert absolute shape keys to relative: {obj.name}'))
+                for slot in obj.material_slots:
+                    material = slot.material
+                    key = (obj.data.as_pointer(), material.as_pointer() if material else 0)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    node, uv_name, _ = _image_node(material)
+                    if node and not (obj.data.uv_layers.get(uv_name) if uv_name else obj.data.uv_layers.active):
+                        self.lines.append(('ERROR', f'Missing UV map on textured mesh: {obj.name}'))
+                    if node and node.image.source == 'TILED':
+                        self.lines.append(('INFO', f'Bake UDIM to a single image: {node.image.name}'))
+                    elif node and node.image.source == 'FILE' and not node.image.packed_file:
+                        source = bpy.path.abspath(node.image.filepath, library=node.image.library)
+                        if not os.path.isfile(source):
+                            self.lines.append(('INFO', f'Texture file unavailable: {node.image.name}'))
+        except (ValueError, RuntimeError) as error:
+            self.lines.append(('ERROR', str(error)))
+        return context.window_manager.invoke_props_dialog(self, width=560)
+
+    def draw(self, context):
+        for icon, message in self.lines[:16]:
+            self.layout.label(text=message, icon=icon)
+        if len(self.lines) > 16:
+            self.layout.label(text=f'{len(self.lines)-16} more items. See the Blender console.')
+
+    def execute(self, context):
+        for _, message in getattr(self, 'lines', ()):
+            print('AnyModel setup: '+message, flush=True)
+        return {'FINISHED'}
 
 
 class AVATAR_OT_export_model(bpy.types.Operator, ExportHelper):
@@ -667,11 +819,13 @@ class AVATAR_PT_model_export(bpy.types.Panel):
         from . import armature_for
         layout, scene = self.layout, context.scene
         layout.prop(scene, 'avatar_model_name');layout.prop(scene, 'avatar_model_id')
+        layout.prop(scene, 'avatar_model_icon')
         layout.prop(scene, 'avatar_model_height');layout.prop(scene, 'avatar_model_triangles')
         layout.prop(scene, 'avatar_model_texture_size')
         layout.label(text='Texture memory budget fits automatically.')
         layout.label(text='Relative Shape Keys export automatically.')
         layout.operator('avatar_model.auto_map', icon='ARMATURE_DATA')
+        layout.operator('avatar_model.check_setup', icon='VIEWZOOM')
         layout.prop(scene, 'avatar_model_show_map')
         if scene.avatar_model_show_map:
             try:
@@ -688,7 +842,7 @@ class AVATAR_PT_model_export(bpy.types.Panel):
         layout.label(text='Drop package in config/AnyModel/custom/<folder>/')
 
 
-CLASSES = (AVATAR_PG_bone_map, AVATAR_OT_auto_map, AVATAR_OT_export_model, AVATAR_PT_model_export)
+CLASSES = (AVATAR_PG_bone_map, AVATAR_OT_auto_map, AVATAR_OT_check_model, AVATAR_OT_export_model, AVATAR_PT_model_export)
 
 
 def menu(self, context):self.layout.operator(AVATAR_OT_export_model.bl_idname, text='AnyModel Avatar (.mcavatar)')
@@ -699,6 +853,12 @@ def register():
     bpy.types.Scene.avatar_humanoid_map = CollectionProperty(type=AVATAR_PG_bone_map)
     bpy.types.Scene.avatar_model_name = StringProperty(name='Avatar name', default='My avatar')
     bpy.types.Scene.avatar_model_id = StringProperty(name='Avatar ID', default='my_avatar')
+    bpy.types.Scene.avatar_model_icon = StringProperty(
+        name='Avatar logo',
+        subtype='FILE_PATH',
+        default='',
+        description='Optional PNG/JPG avatar logo embedded as icon.png inside .mcavatar for the in-game avatar selector'
+    )
     bpy.types.Scene.avatar_model_height = FloatProperty(name='Default height (blocks)', min=.2, max=3, default=1.8)
     bpy.types.Scene.avatar_model_triangles = IntProperty(name='Triangle budget', min=1000, max=180000, default=100000)
     bpy.types.Scene.avatar_model_texture_size = EnumProperty(name='Max texture side',items=[
@@ -713,5 +873,5 @@ def register():
 
 def unregister():
     bpy.types.TOPBAR_MT_file_export.remove(menu)
-    for name in ('avatar_humanoid_map','avatar_model_name','avatar_model_id','avatar_model_height','avatar_model_triangles','avatar_model_texture_size','avatar_model_show_map','avatar_model_map_fingers'):delattr(bpy.types.Scene, name)
+    for name in ('avatar_humanoid_map','avatar_model_name','avatar_model_id','avatar_model_icon','avatar_model_height','avatar_model_triangles','avatar_model_texture_size','avatar_model_show_map','avatar_model_map_fingers'):delattr(bpy.types.Scene, name)
     for cls in reversed(CLASSES):bpy.utils.unregister_class(cls)

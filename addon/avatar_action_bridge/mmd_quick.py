@@ -22,29 +22,48 @@ def normalized(name):
 
 def inspect_motion(filepath):
     path=Path(filepath)
-    if path.stat().st_size>256*1024*1024:
+    size = path.stat().st_size
+    if size > 256*1024*1024:
         raise ValueError('VMD exceeds 256 MiB.')
-    data=path.read_bytes()
-    if len(data)<44 or not data[:30].startswith(b'Vocaloid Motion Data'):
-        raise ValueError('Choose a valid VMD motion file.')
-    offset=30+(20 if b'0002' in data[:30] else 10)
-    def count(at,stride):
-        if at+4>len(data):raise ValueError('Truncated VMD section.')
-        n=struct.unpack_from('<I',data,at)[0]
-        if n>2_000_000 or at+4+n*stride>len(data):raise ValueError('Invalid VMD section length.')
-        return n,at+4+n*stride
-    n,end=count(offset,111)
-    if not n:raise ValueError('This VMD has no skeletal animation.')
-    tracks={};first=36001;last=0
-    for at in range(offset+4,end,111):
-        name=data[at:at+15].split(b'\0')[0].decode('cp932',errors='replace')
-        frame=struct.unpack_from('<I',data,at+15)[0]
-        if frame>36000:raise ValueError('VMD exceeds the supported 36000-frame range.')
-        first=min(first,frame);last=max(last,frame)
-        tracks[name]=tracks.get(name,0)+1
-    morph_count=0
-    if end<len(data):morph_count,end=count(end,23)
-    return dict(start=first,end=max(first+1,last),tracks=tracks,morphKeys=morph_count)
+    with path.open('rb') as stream:
+        header = stream.read(30)
+        if len(header) != 30 or not header.startswith(b'Vocaloid Motion Data'):
+            raise ValueError('Choose a valid VMD motion file.')
+        stream.seek(50 if b'0002' in header else 40)
+
+        def read_count(stride):
+            raw = stream.read(4)
+            if len(raw) != 4:
+                raise ValueError('Truncated VMD section.')
+            count, = struct.unpack('<I', raw)
+            if count > 2_000_000 or stream.tell() + count*stride > size:
+                raise ValueError('Invalid VMD section length.')
+            return count
+
+        remaining = read_count(111)
+        if not remaining:
+            raise ValueError('This VMD has no skeletal animation.')
+        raw_tracks, first, last = {}, 36001, 0
+        read_frame = struct.Struct('<I').unpack_from
+        while remaining:
+            records = min(remaining, 4096)
+            raw = stream.read(records*111)
+            if len(raw) != records*111:
+                raise ValueError('Truncated VMD section.')
+            for offset in range(0, len(raw), 111):
+                name = raw[offset:offset+15]
+                frame, = read_frame(raw, offset+15)
+                if frame > 36000:
+                    raise ValueError('VMD exceeds the supported 36000-frame range.')
+                first, last = min(first, frame), max(last, frame)
+                raw_tracks[name] = raw_tracks.get(name, 0)+1
+            remaining -= records
+        morph_count = read_count(23) if stream.tell() < size else 0
+    tracks = {}
+    for raw_name, count in raw_tracks.items():
+        name = raw_name.split(b'\0', 1)[0].decode('cp932', errors='replace')
+        tracks[name] = tracks.get(name, 0)+count
+    return dict(start=first, end=max(first+1,last), tracks=tracks, morphKeys=morph_count)
 
 
 def selected_target(context):

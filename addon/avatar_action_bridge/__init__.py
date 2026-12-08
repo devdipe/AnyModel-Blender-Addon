@@ -1,5 +1,5 @@
 bl_info = {
-    'name': 'AnyModel Avatar Tools', 'author': 'Codex', 'version': (1, 0, 0),
+    'name': 'AnyModel Avatar Tools', 'author': 'Codex', 'version': (2, 7, 0),
     'blender': (4, 2, 0), 'location': 'View3D > Sidebar > AnyModel / File > Export',
     'description': 'Build Minecraft avatars and export editable animations, visibility and sound',
     'category': 'Import-Export',
@@ -59,7 +59,7 @@ def keyed_bounds(action, slot=None, paths=None):
     """Use authored keys, including repeated final values; never infer 'idle' poses."""
     start, end = None, None
     for curve in fcurves(action, slot):
-        if curve.mute or (paths is not None and curve.data_path not in paths):
+        if curve.mute or getattr(curve.group, 'mute', False) or (paths is not None and curve.data_path not in paths):
             continue
         for points in (curve.keyframe_points, curve.sampled_points):
             for point in points:
@@ -70,6 +70,39 @@ def keyed_bounds(action, slot=None, paths=None):
     if start is None:
         return None
     return start, end
+
+
+def active_nla_clips(data):
+    if not data or not data.use_nla:
+        return
+    solo = any(track.is_solo and not track.mute for track in data.nla_tracks)
+
+    def clips(strips):
+        for strip in strips:
+            if strip.mute:
+                continue
+            if strip.type == 'CLIP' and strip.action:
+                yield strip
+            elif strip.type == 'META':
+                yield from clips(strip.strips)
+
+    for track in data.nla_tracks:
+        if not track.mute and (not solo or track.is_solo):
+            yield from clips(track.strips)
+
+
+def animation_intervals(data, paths=None):
+    bounds = keyed_bounds(data.action, getattr(data, 'action_slot', None), paths)
+    if bounds is not None:
+        yield bounds
+    for strip in active_nla_clips(data):
+        if keyed_bounds(strip.action, getattr(strip, 'action_slot', None), paths) is not None:
+            yield float(strip.frame_start), float(strip.frame_end)
+
+
+def visibility_objects(scene, arm):
+    from .avatar_export import bound_meshes
+    return [obj for obj in bound_meshes(scene, arm) if obj.avatar_track_visibility or animated_visibility(obj)]
 
 
 def export_bounds(scene, arm, vis_objects, scope=None):
@@ -94,34 +127,25 @@ def export_bounds(scene, arm, vis_objects, scope=None):
         intervals = []
         # With no active keyed Action, an NLA strip's scene-time bounds preserve
         # its placement, scale, repeats and deliberately extended strip duration.
-        tracks = list(data.nla_tracks) if data and data.use_nla else []
-        solo = any(track.is_solo for track in tracks)
-        for track in tracks:
-            if track.mute or (solo and not track.is_solo):
-                continue
-            for strip in track.strips:
-                if strip.mute or strip.type != 'CLIP' or not strip.action:
-                    continue
-                if keyed_bounds(strip.action, getattr(strip, 'action_slot', None)) is not None:
-                    intervals.append((float(strip.frame_start), float(strip.frame_end)))
+        for strip in active_nla_clips(data):
+            if keyed_bounds(strip.action, getattr(strip, 'action_slot', None)) is not None:
+                intervals.append((float(strip.frame_start), float(strip.frame_end)))
         source = 'NLA strips'
         # Shape-only clips also have meaningful automatic bounds.
         if not intervals:
             from .morphs import animated_targets
-            for descriptor, key, curve, complex_ in animated_targets(arm):
-                if curve:
-                    points=[p.co.x for p in curve.keyframe_points]
-                    points += [p.co.x for p in curve.sampled_points]
-                    if points:intervals.append((float(min(points)),float(max(points))))
+            shape_paths = {}
+            for _, key, _, _ in animated_targets(arm, scene, check_geometry=False):
+                shape_paths.setdefault(key.id_data, set()).add(key.path_from_id('value'))
+            for keys, paths in shape_paths.items():
+                intervals.extend(animation_intervals(keys.animation_data, paths))
             if intervals:source='Shape-key animation keys'
         if not intervals:
             paths = {'hide_render', 'hide_viewport', 'avatar_visible'}
             for obj in vis_objects:
                 animation = obj.animation_data
                 if animation:
-                    interval = keyed_bounds(animation.action, getattr(animation, 'action_slot', None), paths)
-                    if interval is not None:
-                        intervals.append(interval)
+                    intervals.extend(animation_intervals(animation, paths))
             source = 'Visibility keys'
         if not intervals:
             return scene.frame_start, scene.frame_end, 'Scene range (no keyed Action)'
@@ -136,11 +160,14 @@ def animated_visibility(obj):
     data = obj.animation_data
     if not data:
         return False
-    actions = [data.action]
-    actions += [s.action for t in data.nla_tracks for s in t.strips]
-    paths = {f.data_path for a in actions for f in fcurves(a)}
-    paths |= {f.data_path for f in data.drivers}
-    return bool(paths & {'hide_render', 'hide_viewport', 'avatar_visible'})
+    paths = {'avatar_visible'} if obj.avatar_track_visibility else {'hide_render', 'hide_viewport'}
+    if any(not f.mute and f.data_path in paths for f in data.drivers):
+        return True
+    sources = [(data.action, getattr(data, 'action_slot', None))]
+    sources.extend((strip.action, getattr(strip, 'action_slot', None)) for strip in active_nla_clips(data))
+    return any(curve.data_path in paths and not curve.mute and not getattr(curve.group, 'mute', False)
+               and (len(curve.keyframe_points) or len(curve.sampled_points) or len(curve.modifiers))
+               for action, slot in sources for curve in fcurves(action, slot))
 
 
 def sound_cues(scene, start, end, fps):
@@ -165,9 +192,9 @@ def sound_cues(scene, start, end, fps):
 
 
 def export_action(context, filepath, *, name=None, profile=None, mode=None, scope=None, audio=None, rate=None, force_scene=False):
+    """Public entry point for interactive and background Blender."""
     from .face_tools import stop_preview
     stop_preview()
-    """Public entry point, also usable from background Blender and automated tests."""
     started=time.perf_counter()
     from . import physics_preview
     physics_preview.stop()
@@ -186,13 +213,19 @@ def export_action(context, filepath, *, name=None, profile=None, mode=None, scop
     loop = bool(imported['loop']) if switched else scene.avatar_action_loop
     audio = (bool(imported.get('audio')) if switched else scene.avatar_action_audio) if audio is None else audio
     rate = rate or scene.avatar_action_rate
-    vis_objects = [o for o in scene.objects if o.type == 'MESH' and (o.avatar_track_visibility or animated_visibility(o))]
+    vis_objects = visibility_objects(scene, arm)
     start, end, range_source = export_bounds(scene, arm, vis_objects, scope)
     fps = scene.render.fps / scene.render.fps_base
     duration = (end-start+1)/fps
+    if not 5 <= rate <= 60 or not 0 < duration <= 600:
+        raise ValueError('Use 5–60 Sample FPS and an animation no longer than 600 seconds.')
     count = int(math.ceil(duration*rate))+1
     bones = list(arm.data.bones)
-    if count < 2 or count*len(bones)*40 > 64*1024*1024:
+    eye_names = {arm.anymodel_face.left, arm.anymodel_face.right}
+    selected = [i for i,b in enumerate(bones) if scope == 'FULL' or (scope == 'FACE' and b.name in eye_names)]
+    if len(selected) > 512:
+        raise ValueError('More than 512 exported bones. Use a cleaned avatar rig.')
+    if count < 2 or count*len(selected)*40 > 64*1024*1024:
         raise ValueError('Action exceeds 64 MiB of poses. Shorten the frame range or lower Sample FPS.')
     names = [str(b.get('avatar_bone', b.name)) for b in bones]
     if len(set(names)) != len(names):
@@ -202,37 +235,47 @@ def export_action(context, filepath, *, name=None, profile=None, mode=None, scop
     rest = local_rests(arm,bones,space)
     rest_inv = [m.inverted() for m in rest]
     tracks = {str(o.get('avatar_mesh', o.name)): [] for o in vis_objects}
+    if len(tracks) > 256:
+        raise ValueError('More than 256 visibility tracks. Reduce the number of tracked meshes.')
     if len(tracks) != len(vis_objects):
         raise ValueError('Duplicate target mesh names.')
-    selected = list(range(len(bones))) if scope == 'FULL' else [i for i,b in enumerate(bones) if b.name in {arm.anymodel_face.left,arm.anymodel_face.right}] if scope=='FACE' else []
     data = bytearray()
     from .fast_action import prepare
     sampler, sampling = prepare(arm,bones,space,rest_inv,vis_objects,scope) if not force_scene else (None,'Forced scene evaluation')
     from .morphs import ActionMorphs
-    morphs=ActionMorphs(arm,count)
+    morphs=ActionMorphs(arm,count,scene)
     if morphs.scene:sampler=None;sampling='Scene evaluation (driven/NLA blendshapes)'
     print('AnyModel export: '+sampling,flush=True)
     context.window_manager.progress_begin(0,count)
     old_frame, old_sub = scene.frame_current, scene.frame_subframe
     old_start, old_end = scene.frame_start, scene.frame_end
+    temporary = None
+    pack_pose = struct.Struct('<10f').pack
     try:
         if sampler is None:scene.frame_set(start)
         reference_world = arm.matrix_world.copy().inverted()
         for sample in range(count):
             frame = min(end, start + min(duration, sample/rate)*fps)
             if sampler is not None:
-                values=sampler.sample(frame)
+                values=enumerate(sampler.sample(frame))
                 for name,visible in sampler.visible(frame).items():tracks[name].append(visible)
             else:
                 scene.frame_set(math.floor(frame), subframe=frame-math.floor(frame))
                 depsgraph = context.evaluated_depsgraph_get()
-                evaluated = arm.evaluated_get(depsgraph)
-                object_delta = reference_world @ evaluated.matrix_world
+                evaluated = arm.evaluated_get(depsgraph) if selected else None
+                object_delta = reference_world @ evaluated.matrix_world if evaluated is not None and not space else None
+                matrices = {}
+                if space and evaluated is not None:
+                    def matrix_for(bone_name):
+                        if bone_name not in matrices:
+                            matrices[bone_name] = engine_matrix(space, evaluated.matrix_world, evaluated.pose.bones[bone_name].matrix)
+                        return matrices[bone_name]
                 values = []
-                for i, bone in enumerate(bones):
+                for i in selected:
+                    bone = bones[i]
                     if space:
-                        pose=engine_matrix(space,evaluated.matrix_world,evaluated.pose.bones[bone.name].matrix)
-                        parent=engine_matrix(space,evaluated.matrix_world,evaluated.pose.bones[bone.parent.name].matrix) if bone.parent else None
+                        pose = matrix_for(bone.name)
+                        parent = matrix_for(bone.parent.name) if bone.parent else None
                         local=parent.inverted() @ pose if parent else pose
                     else:
                         pose = evaluated.pose.bones[bone.name].matrix
@@ -241,22 +284,16 @@ def export_action(context, filepath, *, name=None, profile=None, mode=None, scop
                     delta = rest_inv[i] @ local
                     t, q, scale = delta.decompose()
                     q.normalize()
-                    row = [*t, q.x, q.y, q.z, q.w, *scale]
-                    if any(not math.isfinite(v) for v in row):
-                        raise ValueError('Non-finite bone transform: '+bone.name)
-                    if any(v < .00001 or v > 100 for v in scale):
-                        raise ValueError('Zero/negative/extreme bone scale: '+bone.name+'. Use visibility tracks to hide meshes.')
-                    values.append(row)
+                    values.append((i, [*t, q.x, q.y, q.z, q.w, *scale]))
                 for obj in vis_objects:
                     ev = obj.evaluated_get(depsgraph)
                     visible = bool(ev.avatar_visible) if obj.avatar_track_visibility else not (ev.hide_render or ev.hide_viewport)
                     tracks[str(obj.get('avatar_mesh', obj.name))].append(visible)
             morphs.sample(frame)
-            for index in selected:
-                row=values[index]
+            for index, row in values:
                 if any(not math.isfinite(v) for v in row):raise ValueError('Non-finite bone transform: '+bones[index].name)
                 if any(v<.00001 or v>100 for v in row[7:]):raise ValueError('Zero/negative/extreme bone scale: '+bones[index].name)
-                data.extend(struct.pack('<10f',*row))
+                data.extend(pack_pose(*row))
             if sample%30==0 or sample==count-1:context.window_manager.progress_update(sample+1)
             if sample%600==0 or sample==count-1:print(f'AnyModel export: {sample+1}/{count} samples',flush=True)
         pose_seconds=time.perf_counter()-started
@@ -299,8 +336,11 @@ def export_action(context, filepath, *, name=None, profile=None, mode=None, scop
             target.parent.mkdir(parents=True, exist_ok=True)
             temporary = target.with_suffix('.avanim.tmp')
             packing_started=time.perf_counter()
+            header = json.dumps(manifest, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode('utf-8')
+            if len(header) > 2*1024*1024:
+                raise ValueError('Animation manifest exceeds 2 MiB. Split the clip or use fewer visibility tracks.')
             with zipfile.ZipFile(temporary, 'w', zipfile.ZIP_DEFLATED) as pack:
-                pack.writestr('manifest.json', json.dumps(manifest, ensure_ascii=False).encode('utf-8'))
+                pack.writestr('manifest.json', header)
                 pack.writestr('pose.bin', data)
                 if morphs.rows:pack.writestr('morph.bin',morphs.data)
                 if wav.is_file():
@@ -316,6 +356,8 @@ def export_action(context, filepath, *, name=None, profile=None, mode=None, scop
             scene.avatar_action_id, scene.avatar_action_name = key, name
         return manifest
     finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
         context.window_manager.progress_end()
         scene.frame_start, scene.frame_end = old_start, old_end
         scene.frame_set(old_frame, subframe=old_sub)
@@ -352,6 +394,49 @@ class AVATAR_OT_new_id(bpy.types.Operator):
         return {'FINISHED'}
 
 
+class AVATAR_OT_key_visibility(bpy.types.Operator):
+    bl_idname = 'avatar_action.key_visibility'
+    bl_label = 'Key Mesh Visibility'
+    bl_options = {'REGISTER', 'UNDO'}
+    visible: BoolProperty(name='Visible', default=True)
+
+    def execute(self, context):
+        from .avatar_export import bound_meshes
+        try:
+            arm = armature_for(context)
+        except ValueError as error:
+            self.report({'ERROR'}, str(error))
+            return {'CANCELLED'}
+        meshes = [obj for obj in bound_meshes(context.scene, arm) if obj.select_get()]
+        if not meshes:
+            self.report({'ERROR'}, 'Select one or more clothing meshes on the avatar.')
+            return {'CANCELLED'}
+        for obj in meshes:
+            animation = obj.animation_data
+            if obj.library or (animation and (animation.use_tweak_mode or any(
+                    not driver.mute and driver.data_path == 'avatar_visible' for driver in animation.drivers))):
+                self.report({'ERROR'}, f'Use a local mesh and exit NLA tweak mode or remove the visibility driver: {obj.name}')
+                return {'CANCELLED'}
+        frame = context.scene.frame_current_final
+        keyed = 0
+        for obj in meshes:
+            old_track, old_value = obj.avatar_track_visibility, obj.avatar_visible
+            obj.avatar_track_visibility, obj.avatar_visible = True, self.visible
+            if not obj.keyframe_insert(data_path='avatar_visible', frame=frame):
+                obj.avatar_track_visibility, obj.avatar_visible = old_track, old_value
+                continue
+            keyed += 1
+            data = obj.animation_data
+            for curve in fcurves(data.action, getattr(data, 'action_slot', None)):
+                if curve.data_path == 'avatar_visible':
+                    for point in curve.keyframe_points:
+                        point.interpolation = 'CONSTANT'
+                    curve.update()
+        if keyed != len(meshes):
+            self.report({'WARNING'}, f'Keyed visibility on {keyed} of {len(meshes)} meshes.')
+        return {'FINISHED'} if keyed else {'CANCELLED'}
+
+
 class AVATAR_PT_export(bpy.types.Panel):
     bl_label = 'AnyModel Actions'
     bl_idname = 'AVATAR_PT_action_bridge'
@@ -373,7 +458,7 @@ class AVATAR_PT_export(bpy.types.Panel):
         layout.prop(scene, 'avatar_action_range')
         try:
             arm = armature_for(context)
-            vis_objects = [o for o in scene.objects if o.type == 'MESH' and (o.avatar_track_visibility or animated_visibility(o))]
+            vis_objects = visibility_objects(scene, arm)
             start, end, source = export_bounds(scene, arm, vis_objects)
             layout.label(text=f'Export frames {start}–{end}')
             layout.label(text=source)
@@ -392,14 +477,17 @@ class AVATAR_PT_export(bpy.types.Panel):
             box.prop(obj, 'avatar_track_visibility')
             if obj.avatar_track_visibility:
                 box.prop(obj, 'avatar_visible')
-                box.label(text='Keyframe Visible to create on/off events.')
+            row = box.row(align=True)
+            row.operator('avatar_action.key_visibility', text='Key Show', icon='HIDE_OFF').visible = True
+            row.operator('avatar_action.key_visibility', text='Key Hide', icon='HIDE_ON').visible = False
         layout.label(text='Retarget foreign actions onto the avatar rig first.')
 
 
 from .roundtrip import (AVATAR_OT_import, AVATAR_OT_restore_setup,
     export_identity, imported_info, export_audio_scope, retained_cues)
 
-CLASSES = (AVATAR_OT_export, AVATAR_OT_import, AVATAR_OT_restore_setup, AVATAR_OT_new_id, AVATAR_PT_export)
+CLASSES = (AVATAR_OT_export, AVATAR_OT_import, AVATAR_OT_restore_setup, AVATAR_OT_new_id,
+           AVATAR_OT_key_visibility, AVATAR_PT_export)
 def menu_export(self, context):
     self.layout.operator(AVATAR_OT_export.bl_idname, text='AnyModel Animation (.avanim)')
 
