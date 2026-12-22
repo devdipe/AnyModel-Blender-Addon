@@ -39,7 +39,7 @@ def read_vmd(filepath):
   for offset in section(23):
    name=data[offset:offset+15].split(b'\0')[0].decode('cp932',errors='replace');frame,value=struct.unpack_from('<If',data,offset+15)
    if frame>36000 or not math.isfinite(value) or abs(value)>4:raise ValueError('Invalid VMD face frame/weight.')
-   if name not in morphs and len(morphs)>=256:raise ValueError('VMD exceeds 256 morph tracks.')
+   if name not in morphs and len(morphs)>=2048:raise ValueError('VMD exceeds 2048 morph tracks.')
    morphs.setdefault(name,{})[frame]=value;first=min(first,frame);last=max(last,frame)
  return dict(eyes={name:sorted(rows.items()) for name,rows in eyes.items()},morphs={name:sorted(rows.items()) for name,rows in morphs.items()},start=0 if first>36000 else first,end=max(last,(0 if first>36000 else first)+1),boneKeys=bone_count)
 

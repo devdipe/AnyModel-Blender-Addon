@@ -24,10 +24,60 @@ def dirty(arm):
 
 def _signature(arm):
     from .bone_physics import CHAIN_FIELDS,COLLIDER_FIELDS
-    return (tuple(tuple(str(getattr(c,k)) for k in ('root','ignore')+CHAIN_FIELDS) for c in arm.avatar_physics_chains),
+    return (getattr(arm,'avatar_physics_solver','legacy'),
+            tuple(tuple(str(getattr(c,k)) for k in ('root','ignore','pb_key')+CHAIN_FIELDS) for c in arm.avatar_physics_chains),
             tuple(tuple(str(getattr(c,k)) for k in ('name','bone')+COLLIDER_FIELDS) for c in arm.avatar_physics_colliders),
             arm.avatar_physics_pin_enabled,arm.avatar_physics_pin_mesh.name if arm.avatar_physics_pin_mesh else '',
             arm.avatar_physics_pin_depth,arm.avatar_physics_pin_feather)
+
+
+def collide_plane(point, plane_pt, plane_normal, radius):
+    dist=(point-plane_pt).dot(plane_normal)-radius
+    if dist<0.0:
+        return point-plane_normal*dist
+    return point
+
+
+def constrain_segment(point, pivot, rest, length, link, matrix):
+    if not link['vrchat']:
+        return constrain(point, pivot, rest, length, link['angle'])
+    limit_type=link['limit_type']
+    if limit_type=='none':
+        d=point-pivot
+        d=rest.copy() if d.length_squared<1e-12 else d.normalized()
+        return pivot+d*length
+    rot3=matrix.to_3x3()
+    center=rot3@link['limit_center']
+    ax=rot3@link['limit_axis_x']
+    az_raw=rot3@link['limit_axis_z']
+    if center.length_squared<1e-12 or ax.length_squared<1e-12:
+        return constrain(point, pivot, rest, length, max(link['max_angle_x'], link['max_angle_z']))
+    center.normalize();ax.normalize()
+    ax=ax-center*ax.dot(center)
+    if ax.length_squared<1e-8:
+        return constrain(point, pivot, rest, length, max(link['max_angle_x'], link['max_angle_z']))
+    ax.normalize()
+    az=center.cross(ax).normalized()
+    if az.dot(az_raw)<0.0:az=-az
+    d=point-pivot
+    d=center.copy() if d.length_squared<1e-12 else d.normalized()
+    dc,dx,dz=d.dot(center),d.dot(ax),d.dot(az)
+    max_x=max(0.001,link['max_angle_x']);max_z=max(0.001,link['max_angle_z'])
+    if limit_type=='hinge':
+        ang=max(-max_x,min(max_x,math.atan2(dz,dc)))
+        d=(center*math.cos(ang)+az*math.sin(ang)).normalized()
+    elif limit_type=='polar':
+        pitch=max(-max_x,min(max_x,math.atan2(dz,dc)))
+        yaw=max(-max_z,min(max_z,math.atan2(dx,math.hypot(dc,dz))))
+        cy,sy=math.cos(yaw),math.sin(yaw)
+        d=(center*(math.cos(pitch)*cy)+az*(math.sin(pitch)*cy)+ax*sy).normalized()
+    else:
+        ang=math.acos(max(-1.0,min(1.0,dc)))
+        if ang>max_x:
+            tan=d-center*dc
+            tan=ax.copy() if tan.length_squared<1e-10 else tan.normalized()
+            d=center*math.cos(max_x)+tan*math.sin(max_x)
+    return pivot+d*length
 
 def constrain(point,pivot,rest,length,angle):
     direction=point-pivot
@@ -41,6 +91,13 @@ def constrain(point,pivot,rest,length,angle):
             tangent-=rest*tangent.dot(rest)
         tangent.normalize();direction=rest*math.cos(angle)+tangent*math.sin(angle)
     return pivot+direction*length
+
+def collide_inside(point,a,b,max_radius):
+    axis=b-a;length=axis.length_squared
+    t=max(0,min(1,(point-a).dot(axis)/length)) if length>1e-12 else 0
+    centre=a+axis*t;delta=point-centre
+    if delta.length_squared<=max_radius*max_radius or delta.length_squared<1e-12:return point
+    return centre+delta.normalized()*max_radius
 
 def collide(point,a,b,radius,fallback):
     axis=b-a;length=axis.length_squared
@@ -58,12 +115,14 @@ def collide(point,a,b,radius,fallback):
     return centre+delta.normalized()*radius
 
 class Solver:
-    """Same integration, cone/length constraints and collision order as BonePhysics.java."""
+    """Same integration, limit constraints (angle/hinge/polar/none), plane collisions and order as BonePhysics.java."""
     def __init__(self,arm,context):
-        from .bone_physics import chain_bones,local_height,_names,motion_at,physics_tip
+        from .bone_physics import (chain_bones,local_height,_names,motion_at,physics_tip,
+                                   limit_basis,MAX_CHAINS,MAX_COLLIDERS,MAX_SIM_BONES,MAX_PAIRS)
         from .avatar_export import mapping_for,SPACE_KEY
         self.arm=arm;self.bones=sorted(arm.data.bones,key=lambda b:len(b.parent_recursive))
         self.ids={b.name:i for i,b in enumerate(self.bones)};self.links=[];self.colliders=[]
+        self.vrchat=(getattr(arm,'avatar_physics_solver','legacy')=='vrchat')
         self.unit=float(json.loads(arm.get(SPACE_KEY,'{}')).get('unitScale',context.scene.avatar_model_height*100/local_height(arm)))
         if not math.isfinite(self.unit) or self.unit<=0:raise ValueError('Invalid avatar export scale; rebuild the avatar')
         protected=set(mapping_for(context.scene,arm).values());used=set();collider_ids={}
@@ -84,21 +143,30 @@ class Solver:
             if any(n not in collider_ids for n in names):raise ValueError('Unknown collider in chain '+c.name)
             indices=[collider_ids[n] for n in names] if names else list(range(len(self.colliders)))
             if not c.collision:indices=[]
+            chain_name_set={b.name for b in selected}
             for bone in dynamic:
                 subtree=(bone,*bone.children_recursive)
                 if bone.name in used:raise ValueError('Overlapping chains: '+bone.name)
                 if protected.intersection(b.name for b in subtree):raise ValueError('Humanoid bones cannot be simulated: '+bone.name)
                 used.add(bone.name)
-                motion=motion_at(c,len(bone.parent_recursive)-depth,maxdepth)
-                self.links.append(dict(bone=self.ids[bone.name],tip=physics_tip(bone,{b.name for b in selected}),c=c,
+                motion=1.0 if self.vrchat else motion_at(c,len(bone.parent_recursive)-depth,maxdepth)
+                tip=physics_tip(bone,chain_name_set)
+                lc,lax,laz=limit_basis(tip,c.limit_rotation)
+                self.links.append(dict(
+                    bone=self.ids[bone.name],tip=tip,c=c,vrchat=self.vrchat,
+                    integration_type=c.integration_type,limit_type=c.limit_type,
+                    max_angle_x=c.max_angle_x,max_angle_z=c.max_angle_z,
+                    limit_center=lc,limit_axis_x=lax,limit_axis_z=laz,
                     motion=motion,colliders=indices,desc=[self.ids[b.name] for b in subtree],
+                    pull=c.pull,spring=c.spring,stiffness_raw=0.0 if (self.vrchat and c.integration_type=='simplified') else c.stiffness,
+                    gravity_raw=c.gravity,
                     damping=math.exp(-(32-30*c.spring*motion)*STEP),force=(1-(1-c.pull)*motion)*625*STEP*STEP,
                     stiffness=1-(1-c.stiffness)*motion,gravity=c.gravity*motion*STEP*STEP,
                     falloff=c.falloff,immobile=c.immobile,radius=c.radius,angle=c.angle*motion))
         if not self.links:raise ValueError('Add at least one enabled physics chain')
         affected={i for link in self.links for i in link['desc']}
         if any(self.ids[c.bone] in affected for c in self.colliders):raise ValueError('Attach colliders outside simulated chains')
-        if len(self.links)>256 or len(self.colliders)>64 or sum(c.enabled for c in arm.avatar_physics_chains)>64 or sum(len(l['colliders']) for l in self.links)>4096:raise ValueError('Physics budget exceeded')
+        if len(self.links)>MAX_SIM_BONES or len(self.colliders)>MAX_COLLIDERS or sum(c.enabled for c in arm.avatar_physics_chains)>MAX_CHAINS or sum(len(l['colliders']) for l in self.links)>MAX_PAIRS:raise ValueError('Physics budget exceeded')
         self.links.sort(key=lambda l:l['bone']);self.affected={self.bones[i].name for i in affected}
         self.current=[];self.previous=[];self.rendered=[Quaternion() for _ in self.links];self.render_blend=1;self.last_root=None;self.last_time=None;self.accumulator=0;self.steps=0;self.resets=0
 
@@ -121,14 +189,23 @@ class Solver:
                 self.previous[i]=self.previous[i].lerp(transport@self.previous[i],inertia)
             self.accumulator+=min(.1,dt)
         self.render_blend=1 if reset else -math.expm1(-max(0,dt)/.04)
-        gravity=(root.to_3x3().inverted()@Vector((0,0,-1))).normalized()*(980/self.unit)
+        grav_dir=(root.to_3x3().inverted()@Vector((0,0,-1))).normalized()
+        gravity=grav_dir if self.vrchat else grav_dir*(980/self.unit)
         inverse=root.inverted();self.frame_colliders=[];root_scale=max(root.to_scale())
         for c in self.colliders:
             matrix=animated[self.ids[c.bone]]
             a=inverse@c.start_object.matrix_world.translation if c.start_object else matrix@Vector(c.offset)
-            b=(inverse@c.end_object.matrix_world.translation if c.end_object else matrix@Vector(c.tail)) if c.shape=='capsule' else a
-            radius=max(c.start_object.matrix_world.to_scale())/root_scale if c.start_object else c.radius*max(matrix.to_scale())
-            self.frame_colliders.append((a,b,radius))
+            if c.shape=='plane':
+                if c.start_object:
+                    n=(inverse.to_3x3()@(c.start_object.matrix_world.to_3x3()@Vector((0,0,1)))).normalized()
+                else:
+                    n=(matrix.to_3x3()@Vector(c.normal))
+                    n=Vector((0,0,1)) if n.length_squared<1e-12 else n.normalized()
+                self.frame_colliders.append(('plane',a,n,0.0,False))
+            else:
+                b=(inverse@c.end_object.matrix_world.translation if c.end_object else matrix@Vector(c.tail)) if c.shape=='capsule' else a
+                radius=max(c.start_object.matrix_world.to_scale())/root_scale if c.start_object else c.radius*max(matrix.to_scale())
+                self.frame_colliders.append((c.shape,a,b,radius,bool(getattr(c,'inside_bounds',False))))
         count=0
         while self.accumulator>=STEP and count<6:
             self._pose(list(animated),root,gravity,True,1)
@@ -138,6 +215,17 @@ class Solver:
         self.last_root=root.copy();self.last_time=now
         return result
 
+    def _apply_colliders(self, result, pivot, rest, length, link, matrix, radius):
+        result=constrain_segment(result,pivot,rest,length,link,matrix)
+        for _ in range(4 if link['colliders'] else 0):
+            for index in link['colliders']:
+                shape,a,b,r,inside=self.frame_colliders[index]
+                if shape=='plane':result=collide_plane(result,a,b,radius)
+                elif inside:result=collide_inside(result,a,b,max(0.001,r-radius))
+                else:result=collide(result,a,b,r+radius,rest)
+            result=constrain_segment(result,pivot,rest,length,link,matrix)
+        return result
+
     def _pose(self,matrices,root,gravity,integrate,alpha):
         for i,l in enumerate(self.links):
             matrix=matrices[l['bone']];pivot=matrix.translation.copy();target=matrix@l['tip']
@@ -145,18 +233,31 @@ class Solver:
             if length<1e-8:continue
             rest/=length
             if integrate:
-                result=self.current[i]+(self.current[i]-self.previous[i])*l['damping']
-                direction=self.current[i]-pivot;alignment=direction.normalized().dot(rest) if direction.length_squared>1e-12 else 1
-                falloff=1-l['falloff']*max(0,alignment)
-                result+=(target-self.current[i])*l['force']+gravity*(l['gravity']*falloff)
-                result=result.lerp(target,l['stiffness'])
+                direction=self.current[i]-pivot
+                alignment=direction.normalized().dot(rest) if direction.length_squared>1e-12 else 1.0
+                if not math.isfinite(alignment):alignment=1.0
+                falloff=1.0-l['falloff']*max(0.0,alignment)
+                if l['vrchat']:
+                    if l['integration_type']=='simplified':
+                        d=l['spring']*(1.0-l['pull']*0.1)
+                        k=l['pull']*(1.0-l['spring'])
+                        result=self.current[i]+(self.current[i]-self.previous[i])*d
+                        result+=(target-self.current[i])*k+gravity*(l['gravity_raw']*falloff*0.10*length)
+                    else:
+                        prev_unit=(self.current[i]-pivot)
+                        if prev_unit.length_squared>1e-8:prev_unit=pivot+prev_unit.normalized()*length
+                        else:prev_unit=target
+                        result=self.current[i]+(self.current[i]-self.previous[i])*l['spring']
+                        result=result.lerp(target,l['pull'])
+                        result+=gravity*(l['gravity_raw']*falloff*0.10*length)
+                        if l['stiffness_raw']>0.0:result=result.lerp(prev_unit,l['stiffness_raw'])
+                else:
+                    result=self.current[i]+(self.current[i]-self.previous[i])*l['damping']
+                    result+=(target-self.current[i])*l['force']+gravity*(l['gravity']*falloff)
+                    result=result.lerp(target,l['stiffness'])
             else:result=self.previous[i].lerp(self.current[i],alpha)
-            result=constrain(result,pivot,rest,length,l['angle'])
             radius=l['radius']*max(matrix.to_scale())
-            for _ in range(4 if l['colliders'] else 0):
-                for index in l['colliders']:
-                    a,b,r=self.frame_colliders[index];result=collide(result,a,b,r+radius,rest)
-                result=constrain(result,pivot,rest,length,l['angle'])
+            result=self._apply_colliders(result,pivot,rest,length,l,matrix,radius)
             if not all(math.isfinite(v) for v in result):result=target
             if integrate:self.previous[i]=self.current[i].copy();self.current[i]=result.copy()
             turn=rest.rotation_difference((result-pivot).normalized())
@@ -165,11 +266,7 @@ class Solver:
                 local=inverse@turn@basis
                 self.rendered[i]=self.rendered[i].slerp(local,self.render_blend).normalized()
                 turn=basis@self.rendered[i]@inverse
-                result=constrain(pivot+(turn@rest)*length,pivot,rest,length,l['angle'])
-                for _ in range(4 if l['colliders'] else 0):
-                    for index in l['colliders']:
-                        a,b,r=self.frame_colliders[index];result=collide(result,a,b,r+radius,rest)
-                    result=constrain(result,pivot,rest,length,l['angle'])
+                result=self._apply_colliders(pivot+(turn@rest)*length,pivot,rest,length,l,matrix,radius)
                 turn=rest.rotation_difference((result-pivot).normalized())
                 self.rendered[i]=(inverse@turn@basis).normalized()
             turn=turn.to_matrix().to_4x4()

@@ -46,7 +46,7 @@ def _package(filepath):
     if not math.isfinite(duration) or not 0 < duration <= 600 or abs((count-1)/rate-duration) > .21:
         raise ValueError('Invalid action duration.')
     bones = manifest['bones']
-    if len(bones) > 512 or len(data) != count*len(bones)*40:
+    if len(bones) > 2048 or len(data) != count*len(bones)*40:
         raise ValueError('Invalid pose data length.')
     names = [bone['name'] for bone in bones]
     if len(set(names)) != len(names):
@@ -57,7 +57,7 @@ def _package(filepath):
         if not all(.00001 <= v <= 100 for v in values[7:]):
             raise ValueError('Zero/negative bone scale is not supported.')
     tracks = manifest['visibility']
-    if len(tracks) > 256 or any(len(track) != count or any(type(v) is not bool for v in track) for track in tracks.values()):
+    if len(tracks) > 4096 or any(len(track) != count or any(type(v) is not bool for v in track) for track in tracks.values()):
         raise ValueError('Invalid visibility tracks.')
     if audio:
         with wave.open(io.BytesIO(audio), 'rb') as wav:

@@ -3,9 +3,9 @@ import bpy, hashlib, io, json, math, struct
 import numpy as np
 from contextlib import AbstractContextManager
 
-MAX_TARGETS=256
-MAX_ENTRIES=2_000_000
-MAX_BYTES=64*1024*1024
+MAX_TARGETS=2048
+MAX_ENTRIES=7_000_000
+MAX_BYTES=192*1024*1024
 TRACK_LIMIT=16*1024*1024
 
 def target_id(mesh,key):return 'm_'+hashlib.sha1((mesh+'\0'+key).encode('utf-8')).hexdigest()[:12]
@@ -39,7 +39,7 @@ class AvatarMorphs(AbstractContextManager):
                 for key in list(keys.key_blocks)[1:]:
                     delta=_coords(key)-_coords(key.relative_key)
                     if not np.any(np.abs(delta)>1e-7):continue
-                    if len(self.targets)>=MAX_TARGETS:raise ValueError('Maximum 256 non-empty avatar shape keys.')
+                    if len(self.targets)>=MAX_TARGETS:raise ValueError('Maximum 2048 non-empty avatar shape keys.')
                     d=descriptor(obj,key)
                     d['base']=0. if key.mute else neutral[key.name]
                     self.raw[d['id']]=delta.copy()
@@ -103,7 +103,7 @@ class AvatarMorphs(AbstractContextManager):
     def vertex(self,changes,part,vertex):
         for target,delta in changes:
             self.entries+=1
-            if self.entries>MAX_ENTRIES:raise ValueError('Blendshapes exceed 2 million sparse vertices; reduce the morph or triangle budget.')
+            if self.entries>MAX_ENTRIES:raise ValueError('Blendshapes exceed 7 million sparse vertices; reduce the morph or triangle budget.')
             self.parts.setdefault((target,part),[]).append((vertex,delta))
     def finish_part(self,part,chunk):
         for (target,key),entries in list(self.parts.items()):
@@ -123,7 +123,7 @@ class AvatarMorphs(AbstractContextManager):
                 out.write(struct.pack('<II',chunk,len(rows)))
                 for vertex,delta in rows:out.write(struct.pack('<I6f',vertex,*delta))
         data=out.getvalue()
-        if len(data)>MAX_BYTES:raise ValueError('Blendshape data exceeds 64 MiB')
+        if len(data)>MAX_BYTES:raise ValueError('Blendshape data exceeds 192 MiB')
         return data
 
 def animated_targets(arm, scene=None, *, check_geometry=True):
@@ -150,7 +150,7 @@ def animated_targets(arm, scene=None, *, check_geometry=True):
             if key.mute or (not curve and path not in driven and path not in nla_paths):continue
             if check_geometry and not np.any(np.abs(_coords(key)-_coords(key.relative_key))>1e-7):continue
             result.append((descriptor(obj,key),key,curve,evaluated or path in driven or path in nla_paths))
-    if len(result)>MAX_TARGETS:raise ValueError('Maximum 256 animated shape keys')
+    if len(result)>MAX_TARGETS:raise ValueError('Maximum 2048 animated shape keys')
     return result
 
 class ActionMorphs:

@@ -50,17 +50,51 @@ def geometry(context,arm):
                 target=root@(source.matrix@endpoint)
                 rest=target-pivot;length=rest.length
                 if length<=1e-8:continue
-                rest.normalize();angle=chain.angle*bp.motion_at(chain,depth,maximum)
-                x=rest.orthogonal().normalized();y=rest.cross(x).normalized()
-                centre=pivot+rest*(length*math.cos(angle));r=length*math.sin(angle)
-                _ring(groups['limit'],centre,x,y,r)
-                for tangent in (x,y,-x,-y):_line(groups['limit'],pivot,centre+tangent*r)
-                details.append(dict(chain=chain.name,bone=b.name,radiusWorld=radius,angle=angle))
-    inverse=arm.matrix_world.inverted()
+                vrchat=(getattr(arm,'avatar_physics_solver','legacy')=='vrchat')
+                if vrchat and chain.limit_type=='none':continue
+                if vrchat:
+                    lc,lax,laz=bp.limit_basis(endpoint,chain.limit_rotation)
+                    rot3=(root@source.matrix).to_3x3()
+                    c_dir=(rot3@lc).normalized();x=(rot3@lax).normalized()
+                    x=(x-c_dir*x.dot(c_dir)).normalized();y=c_dir.cross(x).normalized()
+                    ax_lim=chain.max_angle_x;az_lim=chain.max_angle_z if chain.limit_type=='polar' else ax_lim
+                    if chain.limit_type=='hinge':
+                        steps=12
+                        prev=None
+                        for s in range(-steps,steps+1):
+                            ang=ax_lim*s/steps
+                            pt=pivot+(c_dir*math.cos(ang)+y*math.sin(ang))*length
+                            if prev is not None:_line(groups['limit'],prev,pt)
+                            prev=pt
+                        for s in (-1,1):_line(groups['limit'],pivot,pivot+(c_dir*math.cos(ax_lim*s)+y*math.sin(ax_lim*s))*length)
+                    else:
+                        centre=pivot+c_dir*(length*math.cos(ax_lim))
+                        rx=length*math.sin(az_lim);ry=length*math.sin(ax_lim)
+                        for (ca,cb),(cc,cd) in zip(CIRCLE,CIRCLE[1:]):
+                            _line(groups['limit'],centre+(x*ca*rx+y*cb*ry),centre+(x*cc*rx+y*cd*ry))
+                        for t in (x*rx,-x*rx,y*ry,-y*ry):_line(groups['limit'],pivot,centre+t)
+                    details.append(dict(chain=chain.name,bone=b.name,radiusWorld=radius,angle=ax_lim,limitType=chain.limit_type))
+                else:
+                    rest.normalize();angle=chain.angle*bp.motion_at(chain,depth,maximum)
+                    x=rest.orthogonal().normalized();y=rest.cross(x).normalized()
+                    centre=pivot+rest*(length*math.cos(angle));r=length*math.sin(angle)
+                    _ring(groups['limit'],centre,x,y,r)
+                    for tangent in (x,y,-x,-y):_line(groups['limit'],pivot,centre+tangent*r)
+                    details.append(dict(chain=chain.name,bone=b.name,radiusWorld=radius,angle=angle))
     for c in colliders:
         if not c.enabled or c.bone not in arm.pose.bones:continue
         matrix=arm.matrix_world@arm.pose.bones[c.bone].matrix
         a=c.start_object.matrix_world.translation if c.start_object else matrix@Vector(c.offset)
+        if c.shape=='plane':
+            n=(c.start_object.matrix_world.to_3x3()@Vector((0,0,1))).normalized() if c.start_object else (matrix.to_3x3()@Vector(c.normal))
+            if n.length_squared<1e-12:n=Vector((0,0,1))
+            else:n.normalize()
+            x=n.orthogonal().normalized();y=n.cross(x).normalized()
+            half=bp.local_height(arm)*scale*.08
+            corners=[a+x*half+y*half,a-x*half+y*half,a-x*half-y*half,a+x*half-y*half]
+            for p0,p1 in zip(corners,corners[1:]+corners[:1]):_line(groups['collider'],p0,p1)
+            _line(groups['collider'],a,a+n*half)
+            continue
         b=(c.end_object.matrix_world.translation if c.end_object else matrix@Vector(c.tail)) if c.shape=='capsule' else a
         radius=max(c.start_object.matrix_world.to_scale()) if c.start_object else c.radius*max(matrix.to_scale())
         _sphere(groups['collider'],a,radius)

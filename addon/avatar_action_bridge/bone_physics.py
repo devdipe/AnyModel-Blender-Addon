@@ -5,12 +5,18 @@ from pathlib import Path
 from bpy_extras.io_utils import ExportHelper
 from bpy.props import (BoolProperty, StringProperty, FloatProperty, FloatVectorProperty,
                        EnumProperty, CollectionProperty, IntProperty, PointerProperty)
-from mathutils import Matrix, Vector
+from mathutils import Matrix, Vector, Euler
+import math
 
 CHAIN_FIELDS=('enabled','children','anchor_levels','base_motion','tip_motion','pull','spring',
-              'stiffness','gravity','falloff','immobile','radius','angle','collision','colliders')
-COLLIDER_FIELDS=('enabled','shape','radius','offset','tail')
+              'stiffness','gravity','falloff','immobile','radius','angle','collision','colliders',
+              'integration_type','limit_type','max_angle_x','max_angle_z','limit_rotation')
+COLLIDER_FIELDS=('enabled','shape','radius','offset','tail','normal','inside_bounds')
 _batch_busy=False
+MAX_CHAINS=512
+MAX_COLLIDERS=512
+MAX_SIM_BONES=2048
+MAX_PAIRS=65536
 
 
 def selected_names(context, arm):
@@ -32,6 +38,12 @@ def _selected_changed(item,context):
     from . import physics_guides
     physics_guides.invalidate()
     if not _batch_busy:item.id_data.avatar_physics_selection='LIST'
+
+
+def _solver_changed(arm):
+    from . import physics_guides, physics_preview
+    physics_guides.invalidate()
+    physics_preview.dirty(arm)
 
 
 def motion_at(c,depth,maximum):
@@ -121,6 +133,12 @@ def _offset_changed(item, context):
     if bone:
         for obj,value in [(item.start_object,item.offset),(item.end_object,item.tail)]:
             if obj:obj.matrix_world.translation=arm.matrix_world @ bone.matrix @ Vector(value)
+        if item.shape=='plane' and item.start_object:
+            n=Vector(item.normal)
+            if n.length_squared>1e-8:
+                rot=Vector((0,0,1)).rotation_difference((arm.matrix_world.to_3x3()@bone.matrix.to_3x3()@n).normalized())
+                loc,_,sc=item.start_object.matrix_world.decompose()
+                item.start_object.matrix_world=Matrix.LocRotScale(loc,rot,sc)
 
 
 def selected_bone(context, arm):
@@ -142,8 +160,9 @@ def _radius_cm_set(item,value):item.radius=value/_world_centimetres(item.id_data
 
 class AVATAR_PG_physics_chain(bpy.types.PropertyGroup):
     name: StringProperty(name='Name', default='Hair')
+    pb_key: StringProperty(name='Animator key (pbKey)', description='Optional key for .avanim physicsFloats overrides; blank uses Name')
     selected:BoolProperty(name='Select chain',description='Mark this chain for batch editing; independent of Enable',default=False,update=_selected_changed)
-    enabled: BoolProperty(name='Enabled', default=True)
+    enabled: BoolProperty(name='Enabled', default=True, options={'ANIMATABLE'})
     root: StringProperty(name='Root bone')
     children: BoolProperty(name='Include descendants', default=True)
     anchor_levels: IntProperty(name='Anchored levels',description='Keep these levels at the chain base exactly animated; 0 allows a single-bone chain',default=1,min=0,max=16)
@@ -151,14 +170,27 @@ class AVATAR_PG_physics_chain(bpy.types.PropertyGroup):
     tip_motion: FloatProperty(name='Motion at tip',default=1,min=0,max=1)
     ignore: StringProperty(name='Ignore subtrees', description='Bone names separated by semicolons')
     pull: FloatProperty(name='Pull', description='Return toward the animated pose', default=.25, min=0, max=1)
-    spring: FloatProperty(name='Spring', description='Higher values keep oscillations longer', default=.2, min=0, max=1)
-    stiffness: FloatProperty(name='Stiffness', description='Directly preserve the animated direction', default=.04, min=0, max=1)
+    spring: FloatProperty(name='Spring', description='Higher values keep oscillations longer', default=.2, min=0, max=1, options={'ANIMATABLE'})
+    stiffness: FloatProperty(name='Stiffness', description='Directly preserve the animated direction (Advanced mode)', default=.04, min=0, max=1)
     gravity: FloatProperty(name='Gravity', description='Downward force; negative values rise', default=0, min=-1, max=1)
     falloff: FloatProperty(name='Gravity falloff', description='Reduce gravity near the animated pose', default=.8, min=0, max=1)
-    immobile: FloatProperty(name='Follow avatar motion', description='0: inertia from avatar motion; 1: move with avatar', default=.08, min=0, max=1)
+    immobile: FloatProperty(name='Immobile / Follow motion', description='0: inertia from avatar motion; 1: move with avatar', default=.08, min=0, max=1)
     radius: FloatProperty(name='Bone radius', default=.007, min=0, max=1000, subtype='DISTANCE')
     radius_cm:FloatProperty(name='Tip radius (cm)',description='Actual collision sphere radius in Blender world centimetres, including the Armature object scale',get=_radius_cm_get,set=_radius_cm_set,min=0,max=100000,precision=3)
     angle: FloatProperty(name='Max angle', default=.69813170, min=0, max=3.14159265, subtype='ANGLE')
+    integration_type: EnumProperty(name='Integration', description='VRChat PhysBone solver mode (used when Solver = VRChat)', items=[
+        ('advanced','Advanced','Supports Stiffness (matches Unity PlayMode MAE 0.003–0.08°)'),
+        ('simplified','Simplified','Ignores Stiffness (matches Unity Simplified bounce)')
+    ], default='advanced')
+    limit_type: EnumProperty(name='Limit type', description='VRChat angle constraint shape', items=[
+        ('angle','Angle (Cone)','Conical deflection limit (Max Angle X)'),
+        ('hinge','Hinge','Single-axis bend around local X (Max Angle X)'),
+        ('polar','Polar','Independent pitch (X) and yaw (Z) limits'),
+        ('none','None','No angular limit'),
+    ], default='angle')
+    max_angle_x: FloatProperty(name='Max angle X', description='Cone/hinge/pitch limit (exported in degrees)', default=math.radians(60), min=0, max=math.pi, subtype='ANGLE', options={'ANIMATABLE'})
+    max_angle_z: FloatProperty(name='Max angle Z', description='Polar yaw limit (exported in degrees)', default=math.radians(60), min=0, max=math.pi, subtype='ANGLE', options={'ANIMATABLE'})
+    limit_rotation: FloatVectorProperty(name='Limit rotation', description='Local XYZ Euler shift for the limit center frame', subtype='EULER', size=3, default=(0,0,0))
     collision: BoolProperty(name='Collisions', default=True)
     colliders: StringProperty(name='Collider names', description='Semicolon-separated names; blank selects all enabled colliders')
 
@@ -168,11 +200,13 @@ class AVATAR_PG_physics_collider(bpy.types.PropertyGroup):
     selected:BoolProperty(name='Select collider',description='Mark for batch editing',default=False,update=_selected_changed)
     enabled: BoolProperty(name='Enabled', default=True)
     bone: StringProperty(name='Attached bone')
-    shape: EnumProperty(name='Shape', items=[('sphere','Sphere','One centre'),('capsule','Capsule','Two centres')])
-    radius: FloatProperty(name='Radius', default=.08, min=.00001, max=1000, subtype='DISTANCE',update=_radius_changed)
-    radius_cm:FloatProperty(name='Collider radius (cm)',description='Actual world radius in centimetres; changing this also resizes existing wire gizmos',get=_radius_cm_get,set=_radius_cm_set,min=.00001,max=100000,precision=3)
+    shape: EnumProperty(name='Shape', items=[('sphere','Sphere','One centre'),('capsule','Capsule','Two centres'),('plane','Plane','Half-space plane (point + normal)')])
+    inside_bounds: BoolProperty(name='Inside bounds', description='Keep simulated bones inside this sphere/capsule collider instead of pushing them outside (VRChat VRCPhysBoneCollider.insideBounds)', default=False)
+    radius: FloatProperty(name='Radius', default=.08, min=0, max=1000, subtype='DISTANCE',update=_radius_changed)
+    radius_cm:FloatProperty(name='Collider radius (cm)',description='Actual world radius in centimetres; 0 allowed for Plane; changing this also resizes existing wire gizmos',get=_radius_cm_get,set=_radius_cm_set,min=0,max=100000,precision=3)
     offset: FloatVectorProperty(name='Centre', subtype='TRANSLATION', size=3,update=_offset_changed)
     tail: FloatVectorProperty(name='Capsule end', subtype='TRANSLATION', size=3, default=(0,.15,0),update=_offset_changed)
+    normal: FloatVectorProperty(name='Plane normal', description='Local bone-space plane normal (points into valid side)', subtype='DIRECTION', size=3, default=(0,1,0),update=_offset_changed)
     start_object: PointerProperty(name='Start gizmo', type=bpy.types.Object)
     end_object: PointerProperty(name='End gizmo', type=bpy.types.Object)
 
@@ -238,21 +272,38 @@ class AVATAR_OT_physics_selection(bpy.types.Operator):
 
 class AVATAR_OT_physics_response(bpy.types.Operator):
     bl_idname='avatar_physics.response'
-    bl_label='Responsive motion preset'
-    bl_description='Make the selected chains respond more visibly; retain roots, colliders, ignore lists and scalp protection'
+    bl_label='Motion preset'
+    bl_description='Apply a calibrated physics preset to selected chains; retain roots, colliders, ignore lists and scalp protection'
     bl_options={'REGISTER','UNDO'}
+    preset:EnumProperty(items=[
+        ('RESPONSIVE','Responsive (Legacy)','More visible swing on legacy solver'),
+        ('VRCHAT_DAMPED','VRChat Damped (Recommended)','Switch to VRChat Advanced solver with smooth damped hair/cloth preset'),
+    ],default='RESPONSIVE')
     def execute(self,context):
         global _batch_busy
         arm=rig(context);targets=selected_items(context,arm)
         if not targets:self.report({'ERROR'},'Select chains in the list first');return {'CANCELLED'}
         try:
             _batch_busy=True
-            for c in targets:
-                c.base_motion=.65;c.tip_motion=1;c.pull=.25;c.spring=.2;c.stiffness=.04;c.angle=.69813170;c.immobile=.08
-                bones=chain_bones(arm,c)
-                maximum=max((len(b.parent_recursive)-len(arm.data.bones[c.root].parent_recursive) for b in bones),default=0)
-                c.anchor_levels=min(1,maximum)
-            self.report({'INFO'},f'Applied responsive motion to {len(targets)} chains');return {'FINISHED'}
+            if self.preset=='VRCHAT_DAMPED':
+                arm.avatar_physics_solver='vrchat'
+                for c in targets:
+                    c.integration_type='advanced';c.limit_type='angle'
+                    c.pull=.25;c.spring=.72;c.stiffness=.05;c.gravity=.05;c.falloff=.8;c.immobile=.35
+                    c.max_angle_x=math.radians(55);c.max_angle_z=math.radians(55);c.angle=math.radians(55)
+                    c.base_motion=1.;c.tip_motion=1.
+                    bones=chain_bones(arm,c)
+                    maximum=max((len(b.parent_recursive)-len(arm.data.bones[c.root].parent_recursive) for b in bones),default=0)
+                    c.anchor_levels=min(1,maximum)
+                self.report({'INFO'},f'Applied VRChat Damped preset to {len(targets)} chains')
+            else:
+                for c in targets:
+                    c.base_motion=.65;c.tip_motion=1;c.pull=.25;c.spring=.2;c.stiffness=.04;c.angle=.69813170;c.immobile=.08
+                    bones=chain_bones(arm,c)
+                    maximum=max((len(b.parent_recursive)-len(arm.data.bones[c.root].parent_recursive) for b in bones),default=0)
+                    c.anchor_levels=min(1,maximum)
+                self.report({'INFO'},f'Applied responsive motion to {len(targets)} chains')
+            return {'FINISHED'}
         finally:_batch_busy=False
 
 
@@ -316,12 +367,23 @@ def _helper(context, arm, item, end):
         obj['anymodel_physics_helper']=True
         if end:item.end_object=obj
         else:item.start_object=obj
-    obj.empty_display_type='SPHERE';obj.empty_display_size=1;obj.show_in_front=True;obj.hide_render=True
+    if item.shape=='plane':
+        obj.empty_display_type='SINGLE_ARROW';obj.empty_display_size=max(.05,local_height(arm)*.08)
+    else:
+        obj.empty_display_type='SPHERE';obj.empty_display_size=1
+    obj.show_in_front=True;obj.hide_render=True
     obj.parent=arm;obj.parent_type='BONE';obj.parent_bone=item.bone
     context.view_layer.update()
     world=arm.matrix_world @ bone.matrix @ Matrix.Translation(item.tail if end else item.offset)
-    location=world.translation.copy();radius=item.radius*arm.matrix_world.to_scale().x
-    obj.matrix_world=Matrix.Translation(location) @ Matrix.Scale(radius,4)
+    location=world.translation.copy()
+    if item.shape=='plane' and not end:
+        n=Vector(item.normal)
+        if n.length_squared<1e-8:n=Vector((0,1,0))
+        rot=Vector((0,0,1)).rotation_difference((arm.matrix_world.to_3x3()@bone.matrix.to_3x3()@n).normalized())
+        obj.matrix_world=Matrix.LocRotScale(location,rot,Vector((1,1,1)))
+    else:
+        radius=item.radius*arm.matrix_world.to_scale().x
+        obj.matrix_world=Matrix.Translation(location) @ Matrix.Scale(max(radius,1e-4),4)
     context.view_layer.update()
     return obj
 
@@ -375,6 +437,7 @@ class AVATAR_PT_physics(bpy.types.Panel):
         try:arm=rig(context)
         except ValueError as ex:layout.label(text=str(ex));return
         layout.label(text='Hair / ears / tail / clothing bones')
+        layout.prop(arm,'avatar_physics_solver',expand=True)
         from . import physics_preview
         active=physics_preview.running(arm)
         row=layout.row(align=True)
@@ -404,11 +467,28 @@ class AVATAR_PT_physics(bpy.types.Panel):
         col=row.column(align=True);col.operator('avatar_physics.chain',text='',icon='ADD').operation='ADD';col.operator('avatar_physics.chain',text='',icon='REMOVE').operation='REMOVE'
         if arm.avatar_physics_chains:
             item=arm.avatar_physics_chains[min(arm.avatar_physics_chain_index,len(arm.avatar_physics_chains)-1)]
-            layout.operator('avatar_physics.response',text='Responsive motion for selected',icon='MOD_PHYSICS')
-            box=layout.box();box.prop(item,'name');box.prop_search(item,'root',arm.data,'bones');box.operator('avatar_physics.chain',text='Select root in Pose Mode').operation='SELECT'
+            prow=layout.row(align=True)
+            prow.operator('avatar_physics.response',text='VRChat Damped',icon='MOD_PHYSICS').preset='VRCHAT_DAMPED'
+            prow.operator('avatar_physics.response',text='Responsive (Legacy)',icon='PHYSICS').preset='RESPONSIVE'
+            box=layout.box();box.prop(item,'name');box.prop(item,'pb_key');box.prop_search(item,'root',arm.data,'bones');box.operator('avatar_physics.chain',text='Select root in Pose Mode').operation='SELECT'
             box.operator('avatar_physics.batch',text='Copy active settings to selected').kind='chains'
-            box.prop(item,'children');box.prop(item,'ignore');box.prop(item,'anchor_levels');box.prop(item,'base_motion');box.prop(item,'tip_motion')
-            for key in ['pull','spring','stiffness','gravity','falloff','immobile','radius_cm','angle']:box.prop(item,key)
+            box.prop(item,'children');box.prop(item,'ignore');box.prop(item,'anchor_levels')
+            if arm.avatar_physics_solver=='vrchat':
+                box.prop(item,'integration_type')
+                box.prop(item,'limit_type')
+                for key in ['pull','spring']:box.prop(item,key)
+                if item.integration_type=='advanced':box.prop(item,'stiffness')
+                for key in ['gravity','falloff','immobile','radius_cm']:box.prop(item,key)
+                if item.limit_type in ('angle','hinge','polar'):
+                    box.prop(item,'max_angle_x')
+                if item.limit_type=='polar':
+                    box.prop(item,'max_angle_z')
+                if item.limit_type!='none':
+                    box.prop(item,'limit_rotation')
+                box.label(text='Key enabled/spring/max_angle_x/z for .avanim overrides.',icon='KEYINGSET')
+            else:
+                box.prop(item,'base_motion');box.prop(item,'tip_motion')
+                for key in ['pull','spring','stiffness','gravity','falloff','immobile','radius_cm','angle']:box.prop(item,key)
             box.label(text='Green sphere is at the moving bone tip.')
             box.prop(item,'collision')
             if item.collision:box.prop(item,'colliders')
@@ -419,14 +499,19 @@ class AVATAR_PT_physics(bpy.types.Panel):
         col=row.column(align=True);col.operator('avatar_physics.collider',text='',icon='ADD').operation='ADD';col.operator('avatar_physics.collider',text='',icon='REMOVE').operation='REMOVE'
         if arm.avatar_physics_colliders:
             item=arm.avatar_physics_colliders[min(arm.avatar_physics_collider_index,len(arm.avatar_physics_colliders)-1)]
-            box=layout.box();box.prop(item,'name');box.prop_search(item,'bone',arm.data,'bones');box.prop(item,'shape');box.prop(item,'radius_cm');box.prop(item,'offset')
+            box=layout.box();box.prop(item,'name');box.prop_search(item,'bone',arm.data,'bones');box.prop(item,'shape')
+            if item.shape!='plane':
+                box.prop(item,'radius_cm')
+                box.prop(item,'inside_bounds')
+            box.prop(item,'offset')
             box.operator('avatar_physics.batch',text='Copy collider settings to selected').kind='colliders'
             if item.shape=='capsule':box.prop(item,'tail')
+            elif item.shape=='plane':box.prop(item,'normal')
             box.operator('avatar_physics.collider',text='Create / reset wire gizmos').operation='GIZMOS'
             if item.start_object:
                 box.operator('avatar_physics.collider',text='Select start gizmo').operation='SELECT';box.prop(item,'start_object')
                 if item.shape=='capsule':box.prop(item,'end_object')
-                box.label(text='Gizmo position/scale override numeric fields.')
+                box.label(text='Gizmo position/orientation/scale override numeric fields.')
         layout.label(text='Endpoints follow the strand; leaves continue its direction.')
         layout.label(text='Do not choose mapped humanoid bones.')
         layout.label(text='Saved with .blend; included in Build Avatar.')
@@ -454,13 +539,32 @@ def physics_tip(bone, chain_names):
     return bone.matrix_local.inverted()@(bone.head_local+delta)
 
 
+def limit_basis(center_local, limit_rotation=(0.0,0.0,0.0)):
+    """Build orthonormal (center, axisX, axisZ) frame in bone-local engine coordinates."""
+    c=Vector(center_local)
+    if c.length_squared<1e-10:c=Vector((0,1,0))
+    else:c.normalize()
+    ref=Vector((1,0,0)) if abs(c.x)<0.9 else Vector((0,0,1))
+    ax=ref-c*ref.dot(c)
+    if ax.length_squared<1e-10:ax=Vector((0,1,0))-c*c.y
+    ax.normalize()
+    az=c.cross(ax).normalized()
+    if any(abs(v)>1e-6 for v in limit_rotation):
+        rot=Euler(limit_rotation,'XYZ').to_matrix()
+        c=(rot@c).normalized();ax=(rot@ax).normalized();az=(rot@az).normalized()
+    return c,ax,az
+
+
 def export_physics(arm, bones, names, globals_, conversion, unit_scale, protected):
     """Convert Blender units, aliases and native roll into normalized NZM bone frames."""
+    vrchat = (getattr(arm,'avatar_physics_solver','legacy') == 'vrchat')
     chains=[];colliders=[];collider_names={};used=set();factor=conversion.to_scale().x
+    pb_keys=set()
     ancestry = {bone.name: {bone.name, *(parent.name for parent in bone.parent_recursive)}
                 for bone in bones}
     protected_ancestors = set().union(*(ancestry[name] for name in protected if name in ancestry))
     avatar_world = conversion @ arm.matrix_world
+    conv_rot = conversion.to_3x3()
     for c in arm.avatar_physics_colliders:
         if not c.enabled:continue
         if not c.name.strip() or len(c.name)>80 or c.name in collider_names:raise ValueError('Physics: unique collider names required')
@@ -469,10 +573,26 @@ def export_physics(arm, bones, names, globals_, conversion, unit_scale, protecte
         def centre(helper, local):
             world=helper.matrix_world.translation if helper else arm.matrix_world @ bone.matrix_local @ Vector(local)
             return list(inverse @ (conversion @ world))
-        offset=centre(c.start_object,c.offset);tail=centre(c.end_object,c.tail) if c.shape=='capsule' else offset
-        radius=max(c.start_object.matrix_world.to_scale())*factor if c.start_object else c.radius*unit_scale
-        if not .001<=radius<=100:raise ValueError('Physics: collider radius outside 0.001..100 exported cm')
-        collider_names[c.name]=len(colliders);colliders.append(dict(name=c.name,bone=names[c.bone],shape=c.shape,offset=offset,tail=tail,radius=radius))
+        offset=centre(c.start_object,c.offset)
+        if c.shape=='plane':
+            if c.start_object:
+                world_n=(c.start_object.matrix_world.to_3x3()@Vector((0,0,1))).normalized()
+            else:
+                world_n=(arm.matrix_world.to_3x3()@bone.matrix_local.to_3x3()@Vector(c.normal)).normalized()
+            local_n=(inverse.to_3x3()@(conv_rot@world_n))
+            if local_n.length_squared<1e-8:local_n=Vector((0,1,0))
+            else:local_n.normalize()
+            radius=0.0
+            collider_names[c.name]=len(colliders)
+            colliders.append(dict(name=c.name,bone=names[c.bone],shape='plane',offset=offset,normal=list(local_n),tail=list(local_n),radius=0.0))
+        else:
+            tail=centre(c.end_object,c.tail) if c.shape=='capsule' else offset
+            radius=max(c.start_object.matrix_world.to_scale())*factor if c.start_object else c.radius*unit_scale
+            if not .001<=radius<=100:raise ValueError('Physics: collider radius outside 0.001..100 exported cm')
+            collider_names[c.name]=len(colliders)
+            col_entry=dict(name=c.name,bone=names[c.bone],shape=c.shape,offset=offset,tail=tail,radius=radius)
+            if c.inside_bounds:col_entry['insideBounds']=True
+            colliders.append(col_entry)
     for c in arm.avatar_physics_chains:
         if not c.enabled:continue
         if c.root not in arm.data.bones:raise ValueError('Physics: missing root '+c.root)
@@ -499,15 +619,49 @@ def export_physics(arm, bones, names, globals_, conversion, unit_scale, protecte
         if not c.collision:indices=[]
         links=[]
         chain_names = set(depths)
+        bone_rad = c.radius*unit_scale
+        if bone_rad>20:raise ValueError('Physics: bone radius exceeds 20 exported cm')
+        pb_key=(c.pb_key.strip() or c.name.strip())
+        if pb_key in pb_keys:
+            suffix=1
+            while f'{pb_key}#{suffix}' in pb_keys:suffix+=1
+            pb_key=f'{pb_key}#{suffix}'
+        pb_keys.add(pb_key)
+        max_x_deg=math.degrees(c.max_angle_x)
+        max_z_deg=math.degrees(c.max_angle_z)
+        legacy_deg=math.degrees(c.angle)
         for b in selected:
             endpoint=globals_[b.name].inverted() @ (avatar_world @ b.matrix_local @ physics_tip(b,chain_names))
             if endpoint.length<.001:raise ValueError('Physics: zero-length bone '+b.name)
-            links.append(dict(bone=names[b.name],tip=list(endpoint),motion=motion_at(c,depths[b.name],depth_max)))
-        chains.append(dict(name=c.name,bones=links,pull=c.pull,spring=c.spring,stiffness=c.stiffness,gravity=c.gravity,gravityFalloff=c.falloff,immobile=c.immobile,radius=c.radius*unit_scale,maxAngle=c.angle*180/3.141592653589793,colliders=indices,anchorLevels=c.anchor_levels,baseMotion=c.base_motion,tipMotion=c.tip_motion))
-        if chains[-1]['radius']>20:raise ValueError('Physics: bone radius exceeds 20 exported cm')
+            entry=dict(bone=names[b.name],tip=list(endpoint),motion=1.0 if vrchat else motion_at(c,depths[b.name],depth_max))
+            if vrchat:
+                lc,lax,laz=limit_basis(endpoint,c.limit_rotation)
+                entry.update(
+                    pull=c.pull,spring=c.spring,stiffness=0.0 if c.integration_type=='simplified' else c.stiffness,
+                    gravity=c.gravity,gravityFalloff=c.falloff,immobile=c.immobile,radius=bone_rad,
+                    maxAngleX=max_x_deg,maxAngleZ=max_z_deg,
+                    limitCenter=list(lc),limitAxisX=list(lax),limitAxisZ=list(laz),
+                )
+            links.append(entry)
+        chain_dict=dict(
+            name=c.name,pbKey=pb_key,bones=links,pull=c.pull,spring=c.spring,
+            stiffness=0.0 if (vrchat and c.integration_type=='simplified') else c.stiffness,
+            gravity=c.gravity,gravityFalloff=c.falloff,immobile=c.immobile,radius=bone_rad,
+            maxAngle=max_x_deg if vrchat else legacy_deg,
+            colliders=indices,anchorLevels=c.anchor_levels,baseMotion=c.base_motion,tipMotion=c.tip_motion
+        )
+        if vrchat:
+            chain_dict.update(
+                integrationType=c.integration_type,
+                limitType=c.limit_type,
+                maxAngleX=max_x_deg,
+                maxAngleZ=max_z_deg,
+            )
+        chains.append(chain_dict)
     affected={names[b.name] for b in bones if not used.isdisjoint(ancestry[b.name])}
     if any(c['bone'] in affected for c in colliders):raise ValueError('Physics: attach colliders to body bones outside simulated chains')
-    if len(chains)>64 or len(colliders)>64 or len(used)>256 or sum(len(c['bones'])*len(c['colliders']) for c in chains)>4096:raise ValueError('Physics budget: 64 chains/colliders, 256 bones, 4096 pairs')
+    if len(chains)>MAX_CHAINS or len(colliders)>MAX_COLLIDERS or len(used)>MAX_SIM_BONES or sum(len(c['bones'])*len(c['colliders']) for c in chains)>MAX_PAIRS:
+        raise ValueError(f'Physics budget: {MAX_CHAINS} chains/{MAX_COLLIDERS} colliders, {MAX_SIM_BONES} bones, {MAX_PAIRS} pairs')
     pins=[]
     if arm.avatar_physics_pin_enabled:
         obj=arm.avatar_physics_pin_mesh
@@ -516,7 +670,9 @@ def export_physics(arm, bones, names, globals_, conversion, unit_scale, protecte
         end=top-arm.avatar_physics_pin_depth*unit_scale;start=end-arm.avatar_physics_pin_feather*unit_scale
         if not -1000<=start<end<=1000 or end-start<.001:raise ValueError('Physics: invalid scalp depth/feather')
         pins.append(dict(mesh=str(obj.get('avatar_mesh',obj.name)),start=start,end=end))
-    return dict(version=1,endpointMode="chain",chains=chains,colliders=colliders,pins=pins)
+    result=dict(version=1,endpointMode="chain",chains=chains,colliders=colliders,pins=pins)
+    if vrchat:result['solver']='vrchat'
+    return result
 
 
 def update_package(context, filepath):
@@ -531,14 +687,14 @@ def update_package(context, filepath):
         conversion=Matrix(space['conversion']);names={name:info['name'] for name,info in space['bones'].items()}
         bones=[];globals_={}
         with zipfile.ZipFile(target) as source:
-            if len(source.infolist())>256 or sum(e.file_size for e in source.infolist())>768*1024*1024:raise ValueError('Avatar size/entry limit')
+            if len(source.infolist())>4096 or sum(e.file_size for e in source.infolist())>1024*1024*1024:raise ValueError('Avatar size/entry limit')
             manifest=json.loads(source.read('avatar.json'))
             if manifest['id']!=space['profile']:raise ValueError('This package belongs to a different avatar')
-            if source.getinfo('model.nzm').file_size>128*1024*1024:raise ValueError('Model exceeds 128 MiB')
+            if source.getinfo('model.nzm').file_size>256*1024*1024:raise ValueError('Model exceeds 256 MiB')
             binary=source.read('model.nzm');offset=4
             if binary[:4] not in (b'NZM3',b'NZM4'):raise ValueError('Unsupported model format')
             count,=struct.unpack_from('<I',binary,offset);offset+=4
-            if count!=len(arm.data.bones) or count>512:raise ValueError('Skeleton changed; rebuild the avatar')
+            if count!=len(arm.data.bones) or count>MAX_SIM_BONES:raise ValueError('Skeleton changed; rebuild the avatar')
             by_alias={alias:name for name,alias in names.items()}
             order=[]
             for i in range(count):
@@ -585,6 +741,10 @@ def register():
         extra={'radius':_radius_changed,'offset':_offset_changed,'tail':_offset_changed}.get(key)
         AVATAR_PG_physics_collider.__annotations__[key].keywords['update']=_changed(key,'colliders',extra)
     for cls in CLASSES:bpy.utils.register_class(cls)
+    bpy.types.Object.avatar_physics_solver=EnumProperty(name='Physics solver',items=[
+        ('vrchat','VRChat (v1.5+)','Calibrated 60 Hz Verlet PhysBone solver with hinge/polar/plane colliders and animator overrides'),
+        ('legacy','Legacy','Original AnyModel damped-spring cone solver (keeps old .blend behavior)'),
+    ],default='legacy',update=lambda self,ctx:_solver_changed(self))
     bpy.types.Object.avatar_physics_batch=BoolProperty(name='Edit selected together',default=True,description='Changed parameters also apply to selected chain/collider bones; root names and ignored subtrees stay individual')
     bpy.types.Object.avatar_physics_selection=EnumProperty(name='Batch selection',items=[('LIST','List rows','Use marked rows, even in Object Mode'),('POSE','Pose bones','Use selected bones in the viewport')],default='LIST')
     bpy.types.Object.avatar_physics_chain_anchor=IntProperty(default=0,min=0)
@@ -611,5 +771,5 @@ def unregister():
     physics_guides.unregister()
     from . import physics_preview
     physics_preview.unregister()
-    for prop in ['avatar_physics_guides','avatar_physics_guides_selected','avatar_physics_guides_xray','avatar_physics_guides_angles','avatar_physics_selection','avatar_physics_chain_anchor','avatar_physics_collider_anchor','avatar_physics_batch','avatar_physics_preview_restore','avatar_physics_chains','avatar_physics_colliders','avatar_physics_chain_index','avatar_physics_collider_index','avatar_physics_pin_enabled','avatar_physics_pin_mesh','avatar_physics_pin_depth','avatar_physics_pin_feather']:delattr(bpy.types.Object,prop)
+    for prop in ['avatar_physics_solver','avatar_physics_guides','avatar_physics_guides_selected','avatar_physics_guides_xray','avatar_physics_guides_angles','avatar_physics_selection','avatar_physics_chain_anchor','avatar_physics_collider_anchor','avatar_physics_batch','avatar_physics_preview_restore','avatar_physics_chains','avatar_physics_colliders','avatar_physics_chain_index','avatar_physics_collider_index','avatar_physics_pin_enabled','avatar_physics_pin_mesh','avatar_physics_pin_depth','avatar_physics_pin_feather']:delattr(bpy.types.Object,prop)
     for cls in reversed(CLASSES):bpy.utils.unregister_class(cls)

@@ -129,6 +129,11 @@ def _image_node(material):
     nodes = material.node_tree.nodes
     bsdf = next((n for n in nodes if n.type == 'BSDF_PRINCIPLED'), None)
     if not bsdf:
+        named = nodes.get('MainTex_BaseColor')
+        if named and named.type == 'TEX_IMAGE' and named.image:
+            vector = named.inputs.get('Vector')
+            uv = next((link.from_node.uv_map for link in vector.links if link.from_node.type == 'UVMAP'), None) if vector else None
+            return named, uv, None
         images=[n for n in nodes if n.type=='TEX_IMAGE' and n.image]
         def priority(node):
             text=(node.name+' '+node.label+' '+' '.join(link.to_socket.name+' '+link.to_node.name for output in node.outputs for link in output.links)).lower()
@@ -306,9 +311,9 @@ def _fit_textures(directory, filenames):
         canonical=unique.setdefault(digest,filename);remap[filename]=canonical
         if canonical==filename:
             sizes[filename]=struct.unpack_from('>II',data,16)
-    if len(sizes)>128:
-        raise ValueError('More than 128 unique texture images after deduplication. Combine materials/images into atlases before export.')
-    before=sum(w*h for w,h in sizes.values());budget=64*1024*1024
+    if len(sizes)>512:
+        raise ValueError('More than 512 unique texture images after deduplication. Combine materials/images into atlases before export.')
+    before=sum(w*h for w,h in sizes.values());budget=128*1024*1024
     resized=0
     if before>budget:
         # Preserve tiny solid colors and icons. Scale the larger images together
@@ -486,8 +491,8 @@ def validate_rig(scene, arm):
     for child,parent in chains:
         if not ancestor(child,parent):raise ValueError('Humanoid hierarchy mismatch: '+child+' must descend from '+parent)
     bones = ordered_bones(arm)
-    if len(bones) > 512:
-        raise ValueError('Maximum 512 bones. Export a cleaned rig without unused control bones.')
+    if len(bones) > 2048:
+        raise ValueError('Maximum 2048 bones. Export a cleaned rig without unused control bones.')
     scales = arm.matrix_world.to_scale()
     if min(scales) <= 0 or max(scales)-min(scales) > max(scales)*.001 or arm.matrix_world.determinant() <= 0:
         raise ValueError('Apply non-uniform/mirrored armature object scale before exporting.')
@@ -573,7 +578,10 @@ def _export_avatar(context, filepath, morphs):
                 temporary_modifiers.append((obj, modifier))
             context.view_layer.update()
         with tempfile.TemporaryDirectory(prefix='avatar_model_') as directory:
-            directory = Path(directory);texture_cache = {};chunks = [];visibility = {};total = 0;deforming = 0;skipped_textures=[]
+            directory = Path(directory);texture_cache = {};chunks = [];chunk_mats = [];visibility = {};total = 0;deforming = 0;skipped_textures=[]
+            extra_shader_textures = {}
+            any_custom_shader = False
+            from .material_shader import export_material_shader
             depsgraph = context.evaluated_depsgraph_get()
             hips = ids[mapping['Hips']]
             pack_vertex = struct.Struct('<8f4H4B').pack
@@ -586,7 +594,7 @@ def _export_avatar(context, filepath, morphs):
                     normal_transform = transform.to_3x3().inverted().transposed()
                     morph_vertices=morphs.evaluated(obj,mesh,transform,normal_transform)
                     groups = {g.index: ids.get(g.name) for g in obj.vertex_groups}
-                    parts, material_parts, vertex_cache, normals = {}, {}, {}, {}
+                    parts, part_info, material_parts, vertex_cache, normals = {}, {}, {}, {}, {}
                     fallback = ids.get(obj.parent_bone, hips) if obj.parent_type == 'BONE' else hips
                     slots, vertices, loops, corner_normals = mesh.materials, mesh.vertices, mesh.loops, mesh.corner_normals
                     zero_uv = (0.0, 0.0)
@@ -596,11 +604,21 @@ def _export_avatar(context, filepath, morphs):
                             # Include object-level overrides and modifier-added material slots.
                             mat = ev.material_slots[tri.material_index].material if tri.material_index < len(ev.material_slots) else (
                                 slots[tri.material_index] if tri.material_index < len(slots) else None)
+                            if mat is not None and getattr(mat, 'is_evaluated', False) and getattr(mat, 'original', None):
+                                mat = mat.original
                             filename, uv_name, textured = _texture(mat, texture_cache, directory,int(scene.avatar_model_texture_size),skipped_textures)
+                            shader_enabled = bool(mat and hasattr(mat, 'anymodel_shader') and mat.anymodel_shader.enabled)
+                            if shader_enabled:
+                                any_custom_shader = True
+                            # Keep distinct shader-enabled materials in separate chunks so slot_N maps cleanly.
+                            part_key = (filename, mat.name if shader_enabled else '')
                             uv_layer = mesh.uv_layers.get(uv_name) if uv_name else mesh.uv_layers.active
                             if textured and uv_layer is None:
                                 raise ValueError('Image-textured mesh has no UV map: '+obj.name)
-                            part = (uv_layer.data if uv_layer else None, parts.setdefault(filename, bytearray()), (obj.name, filename))
+                            if part_key not in parts:
+                                parts[part_key] = bytearray()
+                                part_info[part_key] = (filename, mat)
+                            part = (uv_layer.data if uv_layer else None, parts[part_key], (obj.name, part_key))
                             material_parts[tri.material_index] = part
                         uv_data, output, morph_part = part
                         for loop_index in tri.loops:
@@ -623,15 +641,25 @@ def _export_avatar(context, filepath, morphs):
                                 morphs.vertex(morph_delta, morph_part, len(output)//44)
                             output.extend(pack_vertex(*p, *normal, u, 1-v, *bone_ids, *quantized))
                     total += len(mesh.loop_triangles) * 3
-                    for filename, data in parts.items():
-                        morphs.finish_part((obj.name,filename),len(chunks))
+                    for part_key, data in parts.items():
+                        filename, mat = part_info[part_key]
+                        morphs.finish_part((obj.name, part_key), len(chunks))
                         chunks.append((mesh_name, filename, data))
+                        chunk_mats.append(mat)
                 finally:ev.to_mesh_clear()
             if deforming==0:raise ValueError('Meshes have no limb/head skin weights or bone attachments. Rig and weight the model before exporting.')
-            if not chunks or total > 600000:
-                raise ValueError('Empty avatar or more than 200,000 triangles after reduction. Lower the triangle budget.')
+            if not chunks or total > 4000000:
+                raise ValueError('Empty avatar or more than 1,333,333 triangles after reduction. Lower the triangle budget.')
             texture_remap,texture_stats=_fit_textures(directory,[filename for _,filename,_ in chunks])
             chunks=[(name,texture_remap[filename],data) for name,filename,data in chunks]
+            material_slots_meta = {}
+            remapped_materials = {}
+            if any_custom_shader:
+                for idx, mat in enumerate(chunk_mats):
+                    sk = f'slot_{idx}'
+                    remapped_materials[sk] = export_material_shader(mat, directory, extra_shader_textures, always=True)
+                    if mat is not None:
+                        material_slots_meta.setdefault(mat.name, []).append(sk)
             binary = io.BytesIO();binary.write(b'NZM4');binary.write(struct.pack('<I', len(bones)))
             for b in bones:
                 _write_string(binary, names[b.name]);binary.write(struct.pack('<i', ids[b.parent.name] if b.parent else -1))
@@ -653,6 +681,16 @@ def _export_avatar(context, filepath, morphs):
             from .face_tools import export_face
             face=export_face(arm,names)
             if face:manifest['face']=face
+            if any_custom_shader:
+                manifest['materialSlotsByChunk']=True
+                manifest['materials']=remapped_materials
+                space['materialSlots']=material_slots_meta
+            from .avatar_constraints import export_constraints
+            constraints_data=export_constraints(arm,bones,names,globals_,conversion,unit_scale)
+            if constraints_data:manifest['constraints']=constraints_data
+            from .avatar_contacts import export_contacts
+            contacts_data=export_contacts(arm,names,globals_,conversion,unit_scale)
+            if contacts_data:manifest['contacts']=contacts_data
             manifest['physics']=export_physics(arm,bones,names,globals_,conversion,unit_scale,set(mapping.values()))
             preserved_user_entries = []
             icon_bytes = _prepare_avatar_icon(scene, directory)
@@ -664,7 +702,7 @@ def _export_avatar(context, filepath, morphs):
                         for info in existing.infolist():
                             if info.is_dir():
                                 continue
-                            if info.filename == 'wheel_layout.json' or info.filename.startswith('wheel_icons/'):
+                            if info.filename in ('wheel_layout.json', 'wheel_controls.json', 'animator.avcontroller') or info.filename.startswith('wheel_icons/'):
                                 preserved_user_entries.append((info.filename, existing.read(info.filename)))
                             elif not icon_bytes and info.filename in ('icon.png', 'logo.png'):
                                 preserved_user_entries.append((info.filename, existing.read(info.filename)))
@@ -677,6 +715,9 @@ def _export_avatar(context, filepath, morphs):
                 if morph_binary:package.writestr('morphs.bin',morph_binary)
                 if icon_bytes:package.writestr('icon.png', icon_bytes)
                 for filename in textures:package.write(directory/filename, 'textures/'+filename)
+                for aux_name in sorted(set(extra_shader_textures.values())):
+                    if aux_name and (directory/aux_name).is_file() and aux_name not in textures:
+                        package.write(directory/aux_name, 'textures/'+aux_name)
                 _base_animations(bones, space, package)
                 for uname, udata in preserved_user_entries:
                     package.writestr(uname, udata)
@@ -758,6 +799,13 @@ class AVATAR_OT_check_model(bpy.types.Operator):
             self.lines.append(('MESH_DATA', f'{len(meshes)} meshes, {triangles:,} source triangles'))
             if triangles > context.scene.avatar_model_triangles:
                 self.lines.append(('INFO', 'Source triangles exceed the budget. Export can simplify geometry.'))
+            from .avatar_constraints import SUPPORTED_TYPES
+            sh_mats = {slot.material.name for obj in meshes for slot in obj.material_slots if slot.material and getattr(slot.material, 'anymodel_shader', None) and slot.material.anymodel_shader.enabled}
+            c_cnt = sum(1 for pb in arm.pose.bones for c in pb.constraints if c.type in SUPPORTED_TYPES)
+            s_cnt = sum(1 for s in getattr(arm, 'anymodel_contact_senders', ()) if s.enabled)
+            r_cnt = sum(1 for r in getattr(arm, 'anymodel_contact_receivers', ()) if r.enabled)
+            p_cnt = sum(1 for p in getattr(arm, 'avatar_physics_chains', ()) if p.enabled)
+            self.lines.append(('INFO', f'Physics: {p_cnt} chains ({getattr(arm, "avatar_physics_solver", "legacy")}), Constraints: {c_cnt}, Contacts: {s_cnt}S/{r_cnt}R, Shader mats: {len(sh_mats)}'))
             seen = set()
             for obj in meshes:
                 keys = obj.data.shape_keys
@@ -838,6 +886,7 @@ class AVATAR_PT_model_export(bpy.types.Panel):
                 if missing:layout.label(text='Missing: '+', '.join(missing[:3]), icon='ERROR')
             except ValueError as ex:layout.label(text=str(ex))
         layout.operator('export_scene.minecraft_avatar', icon='EXPORT')
+        layout.operator('import_scene.minecraft_avatar', text='Import AnyModel Avatar', icon='IMPORT')
         layout.label(text='Rigged humanoid + UV image textures.')
         layout.label(text='Drop package in config/AnyModel/custom/<folder>/')
 
@@ -860,7 +909,7 @@ def register():
         description='Optional PNG/JPG avatar logo embedded as icon.png inside .mcavatar for the in-game avatar selector'
     )
     bpy.types.Scene.avatar_model_height = FloatProperty(name='Default height (blocks)', min=.2, max=3, default=1.8)
-    bpy.types.Scene.avatar_model_triangles = IntProperty(name='Triangle budget', min=1000, max=180000, default=100000)
+    bpy.types.Scene.avatar_model_triangles = IntProperty(name='Triangle budget', min=1000, max=1000000, default=100000)
     bpy.types.Scene.avatar_model_texture_size = EnumProperty(name='Max texture side',items=[
         ('1024','1024','Smaller export'),('2048','2048','Balanced texture size'),
         ('4096','4096','Higher detail; total memory budget still fits automatically'),

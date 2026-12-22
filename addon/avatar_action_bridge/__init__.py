@@ -1,7 +1,7 @@
 bl_info = {
-    'name': 'AnyModel Avatar Tools', 'author': 'Codex', 'version': (2, 7, 0),
-    'blender': (4, 2, 0), 'location': 'View3D > Sidebar > AnyModel / File > Export',
-    'description': 'Build Minecraft avatars and export editable animations, visibility and sound',
+    'name': 'AnyModel Avatar Tools', 'author': 'Codex', 'version': (2, 10, 3),
+    'blender': (4, 2, 0), 'location': 'View3D > Sidebar > AnyModel / File > Export / File > Import',
+    'description': 'Build, import and edit Minecraft avatars, animations, physics, shaders, constraints, contacts and sound',
     'category': 'Import-Export',
 }
 
@@ -148,6 +148,12 @@ def export_bounds(scene, arm, vis_objects, scope=None):
                     intervals.extend(animation_intervals(animation, paths))
             source = 'Visibility keys'
         if not intervals:
+            from .action_floats import float_intervals
+            from .avatar_export import space_for
+            intervals.extend(float_intervals(scene, arm, space_for(arm)))
+            if intervals:
+                source = 'Shader / physics / constraint keys'
+        if not intervals:
             return scene.frame_start, scene.frame_end, 'Scene range (no keyed Action)'
         bounds = min(a for a, _ in intervals), max(b for _, b in intervals)
     start, end = math.floor(bounds[0]), math.ceil(bounds[1])
@@ -223,8 +229,8 @@ def export_action(context, filepath, *, name=None, profile=None, mode=None, scop
     bones = list(arm.data.bones)
     eye_names = {arm.anymodel_face.left, arm.anymodel_face.right}
     selected = [i for i,b in enumerate(bones) if scope == 'FULL' or (scope == 'FACE' and b.name in eye_names)]
-    if len(selected) > 512:
-        raise ValueError('More than 512 exported bones. Use a cleaned avatar rig.')
+    if len(selected) > 2048:
+        raise ValueError('More than 2048 exported bones. Use a cleaned avatar rig.')
     if count < 2 or count*len(selected)*40 > 64*1024*1024:
         raise ValueError('Action exceeds 64 MiB of poses. Shorten the frame range or lower Sample FPS.')
     names = [str(b.get('avatar_bone', b.name)) for b in bones]
@@ -235,8 +241,8 @@ def export_action(context, filepath, *, name=None, profile=None, mode=None, scop
     rest = local_rests(arm,bones,space)
     rest_inv = [m.inverted() for m in rest]
     tracks = {str(o.get('avatar_mesh', o.name)): [] for o in vis_objects}
-    if len(tracks) > 256:
-        raise ValueError('More than 256 visibility tracks. Reduce the number of tracked meshes.')
+    if len(tracks) > 4096:
+        raise ValueError('More than 4096 visibility tracks. Reduce the number of tracked meshes.')
     if len(tracks) != len(vis_objects):
         raise ValueError('Duplicate target mesh names.')
     data = bytearray()
@@ -324,6 +330,17 @@ def export_action(context, filepath, *, name=None, profile=None, mode=None, scop
                 'source': {'application': 'Blender', 'version': bpy.app.version_string, 'startFrame': start, 'endFrame': end, 'fps': fps,
                            'rangeMode': scene.avatar_action_range, 'rangeSource': range_source, 'poseSampling': sampling,
                            'audioSampling':audio_info['method'],'timings':{'poses':pose_seconds,'audio':audio_info['seconds']}}}
+            if getattr(scene, 'avatar_action_explicit_tracks', False):
+                manifest['explicitTracks'] = True
+            from .action_floats import collect_float_tracks
+            name_map = {b.name: names[i] for i, b in enumerate(bones)}
+            mat_floats, phys_floats, con_floats = collect_float_tracks(scene, arm, name_map, space, start, end, fps, count, rate, duration)
+            if mat_floats:
+                manifest['materialFloats'] = mat_floats
+            if phys_floats:
+                manifest['physicsFloats'] = phys_floats
+            if con_floats:
+                manifest['constraintFloats'] = con_floats
             for descriptor,index in zip(manifest['bones'],selected):
                 bone=bones[index]
                 if bone.name not in {arm.anymodel_face.left,arm.anymodel_face.right}:continue
@@ -450,6 +467,7 @@ class AVATAR_PT_export(bpy.types.Panel):
         layout.prop(scene, 'avatar_action_mode')
         layout.prop(scene, 'avatar_action_scope')
         layout.prop(scene, 'avatar_action_loop')
+        layout.prop(scene, 'avatar_action_explicit_tracks')
         layout.prop(scene, 'avatar_action_rate')
         layout.prop(scene, 'avatar_action_morph_drivers')
         layout.prop(scene, 'avatar_action_audio')
@@ -503,6 +521,7 @@ def register():
     bpy.types.Scene.avatar_action_mode = EnumProperty(name='Control', items=[('BUTTON','Play button','Timed action'),('SLIDER','Float / radial slider','Scrub forward and backward')], default='BUTTON')
     bpy.types.Scene.avatar_action_scope = EnumProperty(name='Pose', items=[('FULL','Full body','Bake every bone, including unkeyed bones','NONE',0),('FACE','Face only (eyes + shapes)','Animate the assigned eyes and blendshapes while gameplay body motion continues','NONE',3),('OVERLAY','Full body (legacy setting)','Older overlay projects now export the complete body','NONE',1),('EVENTS','Objects and sound only','No bone pose; useful for clothing parameters','NONE',2)], default='FULL')
     bpy.types.Scene.avatar_action_loop = BoolProperty(name='Loop playback', default=False)
+    bpy.types.Scene.avatar_action_explicit_tracks = BoolProperty(name='Explicit bone tracks', description='Mark clip bones as explicitly owned (v1.5+ runtime flag for partial/masked layers)', default=False)
     bpy.types.Scene.avatar_action_morph_drivers = BoolProperty(name='Include driven shape keys',description='Sample shape-key drivers too; requires evaluated scene sampling. Ordinary keyed facial curves always export directly',default=False)
     bpy.types.Scene.avatar_action_audio = BoolProperty(name='Include scene sound', default=True)
     bpy.types.Scene.avatar_action_audio_source = EnumProperty(name='Audio source', items=[
@@ -525,11 +544,19 @@ def register():
     bone_physics.register()
     from . import mmd_converter
     mmd_converter.register()
-    from . import face_tools
+    from . import face_tools, material_shader, avatar_constraints, avatar_contacts, avatar_import
     face_tools.register()
+    material_shader.register()
+    avatar_constraints.register()
+    avatar_contacts.register()
+    avatar_import.register()
 
 def unregister():
-    from . import face_tools
+    from . import face_tools, material_shader, avatar_constraints, avatar_contacts, avatar_import
+    avatar_import.unregister()
+    avatar_contacts.unregister()
+    avatar_constraints.unregister()
+    material_shader.unregister()
     face_tools.unregister()
     from . import mmd_converter
     mmd_converter.unregister()
@@ -539,7 +566,7 @@ def unregister():
     avatar_export.unregister()
     bpy.types.TOPBAR_MT_file_export.remove(menu_export)
     bpy.types.TOPBAR_MT_file_import.remove(menu_import)
-    for name in ('avatar_action_name','avatar_action_profile','avatar_action_id','avatar_action_mode','avatar_action_scope','avatar_action_loop','avatar_action_morph_drivers','avatar_action_audio','avatar_action_audio_source','avatar_action_import_metadata','avatar_action_rate','avatar_action_range'):
+    for name in ('avatar_action_name','avatar_action_profile','avatar_action_id','avatar_action_mode','avatar_action_scope','avatar_action_loop','avatar_action_explicit_tracks','avatar_action_morph_drivers','avatar_action_audio','avatar_action_audio_source','avatar_action_import_metadata','avatar_action_rate','avatar_action_range'):
         delattr(bpy.types.Scene, name)
     for name in ('avatar_track_visibility','avatar_visible'):
         delattr(bpy.types.Object, name)

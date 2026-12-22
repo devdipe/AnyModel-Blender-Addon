@@ -1,3 +1,58 @@
+# 2.10.3 — Full Parity for `insideBounds` Colliders & `_OutlineWidthMask`
+
+- **`bone_physics.py`, `physics_preview.py`, `avatar_import.py`**: added `inside_bounds` (`VRCPhysBoneCollider.insideBounds`) on sphere/capsule colliders, matching `BonePhysics.java` (`collide_inside(...)` keeps tips inside `max(0.001, collider_r - bone_r)` in live preview, imported from and exported to `insideBounds: true` in `avatar.json`).
+- **`material_shader.py`, `avatar_import.py`**: added `outline_width_mask_image` (`outlineWidthMaskTex` / `lilToon _OutlineWidthMask`) with UI property, `.mcavatar` import, and roundtrip export.
+
+# 2.10.2 — Fix `COPY_ROTATION` Space/Euler Order (Twist/Leg/Skirt Deformation)
+
+- Fixed **`avatar_import.py`**: imported `VRCRotationConstraint` (`COPY_ROTATION`) constraints now use `owner_space = 'LOCAL'`, `target_space = 'LOCAL'`, and `euler_order = 'ZXY'` (matching `AvatarConstraints.java` and Unity local Euler Z-X-Y masking) instead of Blender's `WORLD` / `WORLD` / `AUTO` default.
+- Eliminates severe sleeve/arm twisting, thigh crinkling, collapsed belt straps, flipped skirts, and erroneously muted helper bones (`ShoulderFix`, `AssRoot`, `Skirt*.Root`, `UpperLegFix`, `LowerArmTwist`) when turning the avatar or playing dances (`k02` weights verified lossless against `model.nzm`: `min=1.0, max=1.0, zeros=0, mismatches=0`).
+
+# 2.10.1 — Accurate `lilToon` Viewport Shaders & Unbroken Skeleton Rest/Facing
+
+- Added **`toon_nodes.py`** (`AnyModel/lilToon` Blender 4.2+ shader node graph matching `nazuna_gpu_skin.fsh`):
+  - Exact 2-step toon shading (`shadow*`, `shadow2nd*`, `shadowColorTex`, shadow normal strength), `MainTex HSVG` (masked by `Separate Color → Red`), Unity-flipped tangent Normal Map, `Rim Shade`, **MatCap 1st & 2nd** (camera-space UVs, mask `.r`, shadow mask, `mainStrength`, `Add`/`Multiply`/`Screen`/`Mix`), **Rim Light**, **Emission** (exact `emissionBlendMode` / `emissionOpacity` / `emissionMainStrength` — fixes washed-out anime eyes), **Dissolve** mask/edge glow, `backfaceColor`, and HDR-safe `Screen` clamping.
+  - Applied `use_backface_culling` (`cull == 2`), `surface_render_method = 'BLENDED'` for transparent layers, `Standard` view transform (matching Minecraft/Unity sRGB instead of `AgX` desaturation), and `MainTex_BaseColor` node priority in `avatar_export._image_node` for lossless re-export.
+  - Added **Update Viewport Shader** button in `ANYMODEL_PT_material_shader`.
+- Fixed **`avatar_import.py`** facing, bone display & constraints:
+  - Rotated `E2B` / `B2E` by 180° around Z (`(-x, z, y) * 0.01`, `det = +1`) so imported avatars face Blender Front (`-Y`) with `LeftUpperArm` at `+X` and `RightUpperArm` at `-X`.
+  - Clamped distant hub/gimmick bone lengths (`<= 0.05m`, limbs `<= 0.18m`) and defaulted `arm.data.display_type = 'STICK'` so bones never form giant wedges cutting through the mesh.
+  - Converted bone-parented `parent` constraints to `CHILD_OF` with exact `inverse_matrix`, hid `WorldAnchor`, and added a 4-pass rest-pose convergence check muting offset-mismatching/cyclic helper constraints while storing `export_active` (`has_export_active`) in `avatar_constraints.py` for lossless re-export.
+- Verified visually in live **Blender 4.5.18 LTS** via MCP on **both `k02.mcavatar`** (`max_pos=0.0001m`, `min_qdot=1.000000`, live T-pose arm/leg/head bend clean) and **`Galnera.mcavatar`** (`max_pos=0.0000m`, `min_qdot=0.999991`, `673` morphs, `60` VRChat PhysBone chains, `43` constraints, `4` contacts).
+
+# 2.10.0 — Full `.mcavatar` Importer (`File → Import` & AnyModel Avatar panel)
+
+- Added **`avatar_import.py`** (`import_scene.minecraft_avatar`, `File → Import → AnyModel Avatar (.mcavatar)`, and **Import AnyModel Avatar** button in the **AnyModel Avatar** panel).
+- Data-only importer for `NZM1–NZM4` with safe ZIP path/size limits: restores skeleton hierarchy and exact export `space` metadata (for immediate `.avanim` / `.mcavatar` roundtrip), grouped skinned meshes with `numpy` bulk upload (UVs, custom split normals, 4-bone weights), packed PNG textures, `AMOR1` Shape Keys, full `AvatarMaterial` toon shaders (`materialSlotsByChunk` + `materialSlots` mapping), face rig settings, `VRChat`/`Legacy` physics & colliders (`sphere`/`capsule`/`plane`) & scalp pin, pose constraints (`parent`/`position`/`rotation`/`aim`, `WorldAnchor` for `worldFixed`, `freeze_to_world` overrides), and self-proximity contacts.
+- Verified headless in Blender 4.5 (`work/blender_210_import_report.json`, `ok: true`, `exit: 0`, peak RAM `0.99 GiB`):
+  - Full synthetic roundtrip (build → export → import → re-export `.mcavatar` + `.avanim` with `materialFloats`): `0.025s`.
+  - Real `k02.mcavatar`: `303` bones, `11` meshes, `39` textures, `227` morphs, `53` physics chains, `61` constraints (`6.46s`).
+  - Real `Galnera.mcavatar`: `300` bones, `17` meshes, `59` textures, `673` morphs, `60` physics chains, `43` constraints, `4` contacts (`30.53s`).
+
+# 2.9.0 — Full parity with AnyModel v1.5+ (VRChat Physics, Full Toon Shader, Constraints, Contacts, Float Tracks & Raised Limits)
+
+- **VRChat PhysBone solver (`bone_physics.py`, `physics_preview.py`, `physics_guides.py`)**:
+  - Added selectable `avatar_physics_solver` (`legacy` default for old `.blend` compatibility, `vrchat` for calibrated 60 Hz Verlet matching Unity PlayMode MAE 0.003–0.08° / Simplified bounce RMSE 0.17°).
+  - Added `integration_type` (`advanced` / `simplified`, Simplified zeroes stiffness), `limit_type` (`angle` / `hinge` / `polar` / `none`), `max_angle_x`, `max_angle_z`, `limit_rotation` (exports orthonormal `limitCenter`/`limitAxisX`/`limitAxisZ`), unique `pb_key` for animated overrides, and **VRChat Damped** preset.
+  - Added **`plane` collider** (`shape='plane'`, local/gizmo normal, `radius=0`) with preview half-space collision and viewport guides.
+  - Updated live preview solver and viewport guides to simulate and draw VRChat limits and plane colliders.
+- **Full Toon Shader & `materialSlotsByChunk` (`material_shader.py`, `avatar_export.py`)**:
+  - Fixed Blender 4.5 bug where `ev.material_slots[i].material` returned evaluated copies missing `anymodel_shader` values (now resolves `.original`).
+  - Expanded material panel with collapsible sections matching `AvatarMaterial.java`: `shadow2nd*`, `shadowColorTex`, `shadowNormalStrength`, `shadow2ndNormalStrength`, extended Rim Light + `rimShade*`, MatCap 1st extended + full **MatCap 2nd**, extended Emission, Backlight + `backfaceColor`, full Reflection / Specular / **Anisotropy**, Normal Map (`bumpMap*`), `asUnlit`, `lightMinLimit`, `outlineFixWidth`, **Dissolve / Reveal**, and **MainTex HSVG Color Adjust** (signed hue `-1..1`, `colorAdjustMaskTex`).
+  - Upgraded `anymodel.shader_detect` to detect Normal Maps, Metallic, Roughness (`smoothness = 1 - roughness`), Emission, and Blend mode.
+  - Exports `materialSlotsByChunk: true` (`slot_N`) with separate chunks for shader-enabled materials sharing an albedo PNG, saving `materialSlots` in `space` metadata for `.avanim` float tracks.
+- **Transform Constraints (`avatar_constraints.py`)**:
+  - Exports PoseBone `COPY_TRANSFORMS` / `CHILD_OF` (`parent`), `COPY_LOCATION` (`position`), `COPY_ROTATION` (`rotation`), and `DAMPED_TRACK` / `TRACK_TO` / `LOCKED_TRACK` (`aim`) into `avatar.json` `"constraints"`, keeping `weight=0` and muted rules for animation overrides.
+  - External target objects outside the armature export as `bone: -2, worldFixed: true` (World-Drop anchors); added **AnyModel Constraints** panel with animatable `freeze_to_world` overrides (avoiding IDProperties on `Constraint`).
+- **Self-Proximity Contacts (`avatar_contacts.py`)**:
+  - Added **AnyModel Contacts** panel exporting Sphere/Capsule `senders` and `receivers` (`proximity`, `constant`, `onenter`, `minVelocity`, `tags`, `parameter`) to `avatar.json` `"contacts"`.
+- **AVANIM Float Tracks (`action_floats.py`, `__init__.py`)**:
+  - Exports animated `materialFloats` (`slot_N|hsvgX..W`, `slot_N|dissolveX..W`), `physicsFloats` (`pbKey|enabled`, `spring`, `maxAngleX/Z` in degrees), `constraintFloats` (`key|active`, `enabled`, `weight`, `freeze`), and optional `explicitTracks`. Automatic frame bounds include float-only curves.
+- **Raised runtime ceilings**:
+  - `2048` bones, `512` physics chains / `512` colliders / `2048` simulated bones / `65536` pairs, `2048` morph targets / `192 MiB` / `7M` sparse vertices, `4096` visibility tracks, `1,000,000` triangle budget slider (`4M` vertices max), `512` unique albedo textures (`128M` px budget).
+  - Re-export preserves `wheel_layout.json`, `wheel_controls.json`, `animator.avcontroller`, `wheel_icons/`, and `icon.png`/`logo.png`.
+  - Verified headless in Blender 4.5 (`work/blender_290_verify_report.json`, `ok: true`).
+
 # 2.7.0 — Avatar logo export and wheel icon preservation
 
 - Added optional **Avatar logo** (`avatar_model_icon`) file picker in the AnyModel Avatar export panel, embedding `icon.png` inside `.mcavatar` (auto-scaled to 256×256 PNG when needed) for the in-game Avatar Selection grid.
