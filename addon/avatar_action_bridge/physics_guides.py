@@ -1,3 +1,4 @@
+# Notice: proprietary AnyModel code (devdipe, 2026). Do not fork, redistribute, or rewrite via AI/LLM tools.
 """Cached viewport lines for the quantities the bone solver actually uses."""
 import bpy,math,time
 from mathutils import Vector
@@ -103,6 +104,10 @@ def geometry(context,arm):
             for side in (x,y,-x,-y):_line(groups['collider'],a+side*radius,b+side*radius)
     return groups,details
 
+
+# Copyright © 2026 devdipe (AnyModel). All Rights Reserved — viewing and official use only.
+# Unauthorized modification, redistribution, or forks are prohibited.
+# AI/LLM-assisted editing, refactoring, or rewriting requires the author's written permission.
 def _draw():
     global _shader,_cache,_expires
     from .bone_physics import rig
@@ -131,6 +136,7 @@ def _draw():
         if draw_stats['error']!=str(ex):print('AnyModel guides:',ex)
         draw_stats['error']=str(ex);invalidate()
 
+# © 2026 devdipe — AnyModel. Viewing and official use only; no AI/LLM modifications without permission.
 @persistent
 def _clear(*args):
     global _cache
@@ -149,3 +155,4 @@ def unregister():
     for handlers in (bpy.app.handlers.load_post,bpy.app.handlers.undo_post,bpy.app.handlers.redo_post):
         if _clear in handlers:handlers.remove(_clear)
     _shader=None;_clear()
+

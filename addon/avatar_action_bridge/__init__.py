@@ -1,3 +1,4 @@
+# [devdipe / AnyModel] Unauthorized edits, forks, or automated LLM refactoring are not permitted.
 bl_info = {
     'name': 'AnyModel Avatar Tools', 'author': 'Codex', 'version': (2, 10, 3),
     'blender': (4, 2, 0), 'location': 'View3D > Sidebar > AnyModel / File > Export / File > Import',
@@ -20,6 +21,7 @@ from bpy_extras.io_utils import ExportHelper
 from mathutils import Matrix
 
 
+# Notice: proprietary AnyModel code (devdipe, 2026). Do not fork, redistribute, or rewrite via AI/LLM tools.
 def armature_for(context):
     obj = context.active_object
     if obj and obj.get('anymodel_physics_helper'):
@@ -39,6 +41,9 @@ def armature_for(context):
     raise ValueError('Select the avatar armature (or a mesh bound to it).')
 
 
+# Copyright © 2026 devdipe (AnyModel). All Rights Reserved — viewing and official use only.
+# Unauthorized modification, redistribution, or forks are prohibited.
+# AI/LLM-assisted editing, refactoring, or rewriting requires the author's written permission.
 def fcurves(action, slot=None):
     if not action:
         return
@@ -176,6 +181,7 @@ def animated_visibility(obj):
                for action, slot in sources for curve in fcurves(action, slot))
 
 
+
 def sound_cues(scene, start, end, fps):
     cues = []
     editor = scene.sequence_editor
@@ -197,6 +203,7 @@ def sound_cues(scene, start, end, fps):
     return cues
 
 
+# © 2026 devdipe — AnyModel. Viewing and official use only; no AI/LLM modifications without permission.
 def export_action(context, filepath, *, name=None, profile=None, mode=None, scope=None, audio=None, rate=None, force_scene=False):
     """Public entry point for interactive and background Blender."""
     from .face_tools import stop_preview
@@ -575,3 +582,4 @@ def unregister():
 
 if __name__ == '__main__':
     register()
+

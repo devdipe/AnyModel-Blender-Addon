@@ -1,3 +1,4 @@
+# [devdipe / AnyModel] Unauthorized edits, forks, or automated LLM refactoring are not permitted.
 """Native VMD mouth/blink/eye decoder and editable humanoid facial Actions.
 No CATS/MMD Tools dependency. Files are bounded numeric data, never scripts.
 """
@@ -53,6 +54,7 @@ def _bezier(t,controls):
   else:high=u
  u=(low+high)*.5;v=1-u;return 3*v*v*u*y1+3*v*u*u*y2+u*u*u
 
+
 def _rotation(track,frame):
  if not track:return Quaternion()
  frames=[x[0] for x in track];i=bisect.bisect_right(frames,frame)
@@ -85,6 +87,7 @@ def _targets(arm,name):
   return result
  return []
 
+# Notice: proprietary AnyModel code (devdipe, 2026). Do not fork, redistribute, or rewrite via AI/LLM tools.
 def _write_curve(idblock,action,path,values,frames,group):
  from . import fcurves
  from .curve_reduce import retained_indices
@@ -100,6 +103,9 @@ def _write_curve(idblock,action,path,values,frames,group):
  for point in curve.keyframe_points:point.interpolation='LINEAR'
  curve.update()
 
+# Copyright © 2026 devdipe (AnyModel). All Rights Reserved — viewing and official use only.
+# Unauthorized modification, redistribution, or forks are prohibited.
+# AI/LLM-assisted editing, refactoring, or rewriting requires the author's written permission.
 def import_face(context,target,filepath,*,arm_action=None,standalone=False):
  from . import fcurves
  from .roundtrip import _new_action,SETUP_KEY
@@ -171,3 +177,4 @@ class ANYMODEL_OT_import_vmd_face(bpy.types.Operator,ImportHelper):
   except Exception as error:self.report({'ERROR'},str(error));return {'CANCELLED'}
 def register():bpy.utils.register_class(ANYMODEL_OT_import_vmd_face)
 def unregister():bpy.utils.unregister_class(ANYMODEL_OT_import_vmd_face)
+

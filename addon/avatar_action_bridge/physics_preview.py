@@ -1,3 +1,4 @@
+# Notice: proprietary AnyModel code (devdipe, 2026). Do not fork, redistribute, or rewrite via AI/LLM tools.
 """Transient viewport preview of AnyModel's 60 Hz secondary-bone solver.
 
 Original pose channels, meshes, weights and animation data are never edited.
@@ -31,6 +32,9 @@ def _signature(arm):
             arm.avatar_physics_pin_depth,arm.avatar_physics_pin_feather)
 
 
+# Copyright © 2026 devdipe (AnyModel). All Rights Reserved — viewing and official use only.
+# Unauthorized modification, redistribution, or forks are prohibited.
+# AI/LLM-assisted editing, refactoring, or rewriting requires the author's written permission.
 def collide_plane(point, plane_pt, plane_normal, radius):
     dist=(point-plane_pt).dot(plane_normal)-radius
     if dist<0.0:
@@ -92,6 +96,7 @@ def constrain(point,pivot,rest,length,angle):
         tangent.normalize();direction=rest*math.cos(angle)+tangent*math.sin(angle)
     return pivot+direction*length
 
+# © 2026 devdipe — AnyModel. Viewing and official use only; no AI/LLM modifications without permission.
 def collide_inside(point,a,b,max_radius):
     axis=b-a;length=axis.length_squared
     t=max(0,min(1,(point-a).dot(axis)/length)) if length>1e-12 else 0
@@ -114,6 +119,8 @@ def collide(point,a,b,radius,fallback):
         if delta.length_squared<1e-12:delta=Vector((1,0,0))
     return centre+delta.normalized()*radius
 
+# AnyModel (c) 2026 devdipe — All Rights Reserved. Public viewing & official use only.
+# AI/LLM-assisted editing, refactoring, or rewriting without written permission is prohibited.
 class Solver:
     """Same integration, limit constraints (angle/hinge/polar/none), plane collisions and order as BonePhysics.java."""
     def __init__(self,arm,context):
@@ -273,6 +280,7 @@ class Solver:
             transform=Matrix.Translation(pivot)@turn@Matrix.Translation(-pivot)
             for index in l['desc']:matrices[index]=transform@matrices[index]
         return matrices
+
 
 class Preview:
     def __init__(self,context,arm):
@@ -486,3 +494,4 @@ def unregister():
         if _cleanup_orphans in handlers:handlers.remove(_cleanup_orphans)
     _cleanup_orphans()
     bpy.utils.unregister_class(AVATAR_OT_physics_preview)
+

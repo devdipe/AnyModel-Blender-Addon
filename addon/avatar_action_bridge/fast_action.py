@@ -1,3 +1,4 @@
+# Notice: proprietary AnyModel code (devdipe, 2026). Do not fork, redistribute, or rewrite via AI/LLM tools.
 """Evaluate certified baked pose Actions without evaluating scene geometry.
 
 Fall back for constraints, drivers, NLA, animated parents and frame handlers.
@@ -8,6 +9,8 @@ from mathutils import Matrix,Vector,Quaternion
 from .avatar_export import ordered_bones,engine_matrix
 
 
+# AnyModel (c) 2026 devdipe — All Rights Reserved. Public viewing & official use only.
+# AI/LLM-assisted editing, refactoring, or rewriting without written permission is prohibited.
 def _driven(data):
     return data and any(not curve.mute for curve in data.drivers)
 
@@ -16,6 +19,7 @@ def _constrained(owner):
     return any(not c.mute and c.influence!=0 for c in owner.constraints)
 
 
+# © 2026 devdipe — AnyModel. Viewing and official use only; no AI/LLM modifications without permission.
 class BakedSampler:
     def __init__(self,arm,bones,space,rest_inverse,visibility):
         from . import fcurves
@@ -120,3 +124,5 @@ def prepare(arm,bones,space,rest_inverse,visibility,scope):
     if bpy.app.handlers.frame_change_pre or bpy.app.handlers.frame_change_post:return None,'Scene frame handlers'
     try:return BakedSampler(arm,bones,space,rest_inverse,visibility),'Direct baked Action'
     except ValueError as error:return None,str(error)
+
+

@@ -1,3 +1,4 @@
+# Notice: proprietary AnyModel code (devdipe, 2026). Do not fork, redistribute, or rewrite via AI/LLM tools.
 """Self-proximity VRChat-style contacts (Sphere & Capsule) matching AvatarContacts.java."""
 import re
 import bpy
@@ -44,6 +45,9 @@ class ANYMODEL_PG_contact_sender(bpy.types.PropertyGroup):
     tags: StringProperty(name='Collision tags', description='Comma or semicolon separated tags, e.g. HandL,Hand', default='Hand')
 
 
+# Copyright © 2026 devdipe (AnyModel). All Rights Reserved — viewing and official use only.
+# Unauthorized modification, redistribution, or forks are prohibited.
+# AI/LLM-assisted editing, refactoring, or rewriting requires the author's written permission.
 class ANYMODEL_PG_contact_receiver(bpy.types.PropertyGroup):
     name: StringProperty(name='Name', default='CoatReceiver')
     enabled: BoolProperty(name='Enabled', default=True)
@@ -67,6 +71,7 @@ class ANYMODEL_PG_contact_receiver(bpy.types.PropertyGroup):
     min_velocity: FloatProperty(name='Min velocity', default=0.0, min=0.0, max=100.0)
 
 
+# © 2026 devdipe — AnyModel. Viewing and official use only; no AI/LLM modifications without permission.
 class ANYMODEL_OT_contact_edit(bpy.types.Operator):
     bl_idname = 'anymodel.contact_edit'
     bl_label = 'Edit Contacts'
@@ -95,6 +100,7 @@ class ANYMODEL_OT_contact_edit(bpy.types.Operator):
             col.remove(idx)
             setattr(arm, idx_prop, max(0, min(idx, len(col) - 1)))
         return {'FINISHED'}
+
 
 
 class ANYMODEL_UL_contacts(bpy.types.UIList):
@@ -243,3 +249,4 @@ def unregister():
         delattr(bpy.types.Object, prop)
     for cls in reversed(CLASSES):
         bpy.utils.unregister_class(cls)
+

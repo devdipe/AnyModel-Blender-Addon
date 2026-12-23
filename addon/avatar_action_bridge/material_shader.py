@@ -1,3 +1,4 @@
+# © 2026 devdipe — AnyModel. Viewing and official use only; no AI/LLM modifications without permission.
 """Unified AnyModel Toon Shader settings for Blender materials (full parity with AvatarMaterial.java)."""
 import hashlib
 import math
@@ -20,6 +21,9 @@ BLEND_MODES_4 = [
 ]
 
 
+# Copyright © 2026 devdipe (AnyModel). All Rights Reserved — viewing and official use only.
+# Unauthorized modification, redistribution, or forks are prohibited.
+# AI/LLM-assisted editing, refactoring, or rewriting requires the author's written permission.
 class ANYMODEL_PG_material_shader(bpy.types.PropertyGroup):
     enabled: BoolProperty(
         name="Export Shader Settings",
@@ -263,6 +267,7 @@ def _find_linked_image(socket, seen=None):
             return node.image
         pending.extend(link.from_node for s in node.inputs for link in s.links)
     return None
+
 
 
 class ANYMODEL_OT_shader_detect(bpy.types.Operator):
@@ -878,14 +883,17 @@ CLASSES = (
 )
 
 
+# Notice: proprietary AnyModel code (devdipe, 2026). Do not fork, redistribute, or rewrite via AI/LLM tools.
 def register():
     for cls in CLASSES:
         bpy.utils.register_class(cls)
     bpy.types.Material.anymodel_shader = PointerProperty(type=ANYMODEL_PG_material_shader)
 
 
+# [devdipe / AnyModel] Unauthorized edits, forks, or automated LLM refactoring are not permitted.
 def unregister():
     if hasattr(bpy.types.Material, "anymodel_shader"):
         del bpy.types.Material.anymodel_shader
     for cls in reversed(CLASSES):
         bpy.utils.unregister_class(cls)
+

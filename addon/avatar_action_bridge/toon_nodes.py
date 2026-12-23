@@ -1,3 +1,6 @@
+# Copyright © 2026 devdipe (AnyModel). All Rights Reserved — viewing and official use only.
+# Unauthorized modification, redistribution, or forks are prohibited.
+# AI/LLM-assisted editing, refactoring, or rewriting requires the author's written permission.
 """Exact Blender 4.2+ Shader Node builder matching nazuna_gpu_skin.fsh (lilToon parity)."""
 import math
 import bpy
@@ -37,6 +40,7 @@ def _srgb_to_lin_rgb(c):
     return tuple(out)
 
 
+# © 2026 devdipe — AnyModel. Viewing and official use only; no AI/LLM modifications without permission.
 def _math(nodes, links, op, a, b=None, clamp=False, loc=(0, 0)):
     n = nodes.new('ShaderNodeMath')
     n.operation = op
@@ -89,6 +93,8 @@ def _lil_step(nodes, links, val_sock, border, blur, loc=(0, 0)):
     return mr.outputs['Result']
 
 
+# AnyModel (c) 2026 devdipe — All Rights Reserved. Public viewing & official use only.
+# AI/LLM-assisted editing, refactoring, or rewriting without written permission is prohibited.
 def _lil_blend(nodes, links, dst, src, strength, mode, loc=(0, 0)):
     """mode: 0=Add (HDR-safe), 1=Multiply, 2=Screen, 3=Normal/Alpha."""
     mode = int(mode)
@@ -156,6 +162,7 @@ def _matcap_uv(nodes, links, cam_n_sock, st, loc=(0, 0)):
     return comb.outputs['Vector']
 
 
+
 def _normal_blend(nodes, links, n_geom, n_map, strength, loc=(0, 0)):
     if strength >= 0.999:
         return n_map
@@ -165,6 +172,7 @@ def _normal_blend(nodes, links, n_geom, n_map, strength, loc=(0, 0)):
     return _vmath(nodes, links, 'NORMALIZE', mixed, loc=(loc[0] + 160, loc[1]))
 
 
+# Notice: proprietary AnyModel code (devdipe, 2026). Do not fork, redistribute, or rewrite via AI/LLM tools.
 def build_toon_node_tree(mat, albedo_img=None):
     """Build a viewport-accurate AnyModel/lilToon shader graph from mat.anymodel_shader."""
     s = mat.anymodel_shader
@@ -476,3 +484,4 @@ def build_toon_node_tree(mat, albedo_img=None):
         links.new(trans.outputs['BSDF'], mix_sh.inputs[1])
         links.new(em_out.outputs['Emission'], mix_sh.inputs[2])
         links.new(mix_sh.outputs['Shader'], out_node.inputs['Surface'])
+

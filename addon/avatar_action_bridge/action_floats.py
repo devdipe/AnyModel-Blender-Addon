@@ -1,3 +1,4 @@
+# Notice: proprietary AnyModel code (devdipe, 2026). Do not fork, redistribute, or rewrite via AI/LLM tools.
 """Export animated materialFloats, physicsFloats and constraintFloats tracks for AVANIM v1."""
 import math
 import re
@@ -62,6 +63,7 @@ def _material_slots_for(scene, arm, space):
     return slots
 
 
+
 def _bound_materials(scene, arm):
     from .avatar_export import bound_meshes
     mats = {}
@@ -72,6 +74,7 @@ def _bound_materials(scene, arm):
     return mats
 
 
+# © 2026 devdipe — AnyModel. Viewing and official use only; no AI/LLM modifications without permission.
 def float_intervals(scene, arm, space=None):
     """Return list of (start_frame, end_frame) intervals from keyed material/physics/constraint curves."""
     intervals = []
@@ -104,6 +107,7 @@ def _chain_pb_keys(arm):
     return keys
 
 
+# [devdipe / AnyModel] Unauthorized edits, forks, or automated LLM refactoring are not permitted.
 def _sample_curve(curve, frame, transform=None):
     v = float(curve.evaluate(frame))
     if not math.isfinite(v):
@@ -182,3 +186,4 @@ def collect_float_tracks(scene, arm, names, space, start, end, fps, count, rate,
                     constraint_floats[f'{rkey}|freeze'] = [_sample_curve(curve, f, lambda v: 1.0 if v >= 0.5 else 0.0) for f in frames]
 
     return material_floats, physics_floats, constraint_floats
+

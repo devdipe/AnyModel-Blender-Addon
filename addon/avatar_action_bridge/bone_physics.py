@@ -1,3 +1,6 @@
+# Copyright © 2026 devdipe (AnyModel). All Rights Reserved — viewing and official use only.
+# Unauthorized modification, redistribution, or forks are prohibited.
+# AI/LLM-assisted editing, refactoring, or rewriting requires the author's written permission.
 """Author secondary bone motion as data; never depends on Unity/VRChat binaries."""
 import bpy
 import json,zipfile,struct,os,shutil
@@ -19,6 +22,8 @@ MAX_SIM_BONES=2048
 MAX_PAIRS=65536
 
 
+# AnyModel (c) 2026 devdipe — All Rights Reserved. Public viewing & official use only.
+# AI/LLM-assisted editing, refactoring, or rewriting without written permission is prohibited.
 def selected_names(context, arm):
     if context.object!=arm or context.mode not in {'POSE','EDIT_ARMATURE'}:return set()
     bones=arm.data.edit_bones if context.mode=='EDIT_ARMATURE' else arm.data.bones
@@ -239,6 +244,7 @@ def select_rows(arm,kind,index,ctrl=False,shift=False):
     finally:_batch_busy=False
 
 
+
 class AVATAR_OT_physics_row_select(bpy.types.Operator):
     bl_idname='avatar_physics.row_select'
     bl_label='Select physics row (Ctrl: toggle, Shift: range)'
@@ -270,6 +276,7 @@ class AVATAR_OT_physics_selection(bpy.types.Operator):
         finally:_batch_busy=False
 
 
+# © 2026 devdipe — AnyModel. Viewing and official use only; no AI/LLM modifications without permission.
 class AVATAR_OT_physics_response(bpy.types.Operator):
     bl_idname='avatar_physics.response'
     bl_label='Motion preset'
@@ -388,6 +395,7 @@ def _helper(context, arm, item, end):
     return obj
 
 
+# [devdipe / AnyModel] Unauthorized edits, forks, or automated LLM refactoring are not permitted.
 class AVATAR_OT_physics_collider(bpy.types.Operator):
     bl_idname='avatar_physics.collider'
     bl_label='Physics collider'
@@ -773,3 +781,4 @@ def unregister():
     physics_preview.unregister()
     for prop in ['avatar_physics_solver','avatar_physics_guides','avatar_physics_guides_selected','avatar_physics_guides_xray','avatar_physics_guides_angles','avatar_physics_selection','avatar_physics_chain_anchor','avatar_physics_collider_anchor','avatar_physics_batch','avatar_physics_preview_restore','avatar_physics_chains','avatar_physics_colliders','avatar_physics_chain_index','avatar_physics_collider_index','avatar_physics_pin_enabled','avatar_physics_pin_mesh','avatar_physics_pin_depth','avatar_physics_pin_feather']:delattr(bpy.types.Object,prop)
     for cls in reversed(CLASSES):bpy.utils.unregister_class(cls)
+

@@ -1,3 +1,4 @@
+# Notice: proprietary AnyModel code (devdipe, 2026). Do not fork, redistribute, or rewrite via AI/LLM tools.
 """Build a portable, data-only Minecraft humanoid avatar from the current rig."""
 import bpy
 import io
@@ -236,6 +237,7 @@ def _opacity(material, bsdf):
     return input_value(bsdf.inputs['Alpha'],set())
 
 
+# © 2026 devdipe — AnyModel. Viewing and official use only; no AI/LLM modifications without permission.
 def _opacity_key(policy):
     return (policy[0],policy[1].as_pointer(),policy[2]) if policy[0]=='image' else policy
 
@@ -259,6 +261,7 @@ def _apply_opacity(image, policy, directory, skipped):
     image.alpha_mode='STRAIGHT';image.pixels.foreach_set(pixels);image.update()
 
 
+# [devdipe / AnyModel] Unauthorized edits, forks, or automated LLM refactoring are not permitted.
 def _texture(material, cache, directory, max_side, skipped):
     key = material.as_pointer() if material else 0
     if key in cache:return cache[key]
@@ -300,6 +303,7 @@ def _texture(material, cache, directory, max_side, skipped):
     if textured:cache[image_key]=(filename,None,True)
     cache[key]=(filename,uv,textured)
     return cache[key]
+
 
 
 def _fit_textures(directory, filenames):
@@ -783,6 +787,9 @@ class AVATAR_OT_auto_map(bpy.types.Operator):
         except Exception as ex:self.report({'ERROR'}, str(ex));return {'CANCELLED'}
 
 
+# Copyright © 2026 devdipe (AnyModel). All Rights Reserved — viewing and official use only.
+# Unauthorized modification, redistribution, or forks are prohibited.
+# AI/LLM-assisted editing, refactoring, or rewriting requires the author's written permission.
 class AVATAR_OT_check_model(bpy.types.Operator):
     bl_idname = 'avatar_model.check_setup'
     bl_label = 'Check Avatar Setup'
@@ -924,3 +931,4 @@ def unregister():
     bpy.types.TOPBAR_MT_file_export.remove(menu)
     for name in ('avatar_humanoid_map','avatar_model_name','avatar_model_id','avatar_model_icon','avatar_model_height','avatar_model_triangles','avatar_model_texture_size','avatar_model_show_map','avatar_model_map_fingers'):delattr(bpy.types.Scene, name)
     for cls in reversed(CLASSES):bpy.utils.unregister_class(cls)
+

@@ -1,3 +1,4 @@
+# [devdipe / AnyModel] Unauthorized edits, forks, or automated LLM refactoring are not permitted.
 """Native AnyModel face setup. No CATS operators, imports or runtime dependency.
 
 The 3-input viseme coefficient table is adapted from CATS (MIT),
@@ -39,6 +40,9 @@ def _key(obj,name,required=True):
 def _delta(key):return _coords(key)-_coords(key.relative_key)
 def _nonempty(key):return key and bool(np.any(np.abs(_delta(key))>1e-6))
 
+# Copyright © 2026 devdipe (AnyModel). All Rights Reserved — viewing and official use only.
+# Unauthorized modification, redistribution, or forks are prohibited.
+# AI/LLM-assisted editing, refactoring, or rewriting requires the author's written permission.
 def auto_detect(arm):
  from .avatar_export import mapping_for,normalized
  s=arm.anymodel_face;mapping=mapping_for(bpy.context.scene,arm);s.head=mapping.get('Head',s.head)
@@ -101,6 +105,7 @@ def generate_visemes(arm):
    dest=old or eye.shape_key_add(name=name,from_mix=False);dest.relative_key=eye.data.shape_keys.key_blocks[0];dest.data.foreach_set('co',coords.ravel());owned.add((eye.name,name))
   arm['anymodel_face_generated']=json.dumps([dict(mesh=m,key=k) for m,k in sorted(owned)],ensure_ascii=False)
  bpy.context.view_layer.update();return dict(created=created,updated=updated,skipped=skipped)
+
 
 def capture_neutral(arm):
  s=arm.anymodel_face;was_preview=_PREVIEW is not None and _PREVIEW.arm==arm
@@ -200,6 +205,7 @@ def start_preview(arm):
  except Exception:stop_preview();raise
  bpy.app.timers.register(_timer,first_interval=1/30)
 
+# © 2026 devdipe — AnyModel. Viewing and official use only; no AI/LLM modifications without permission.
 def stop_preview(*_):
  global _PREVIEW
  old=_PREVIEW;_PREVIEW=None
@@ -243,6 +249,8 @@ class ANYMODEL_PG_face(bpy.types.PropertyGroup):
  test_viseme:EnumProperty(name='Test viseme',items=[('NONE','None','')]+[(n,n.upper(),'') for n in VISEMES],default='NONE',update=_update)
  test_mouth:FloatProperty(name='Mouth amount',default=1,min=0,max=1,update=_update)
 
+# AnyModel (c) 2026 devdipe — All Rights Reserved. Public viewing & official use only.
+# AI/LLM-assisted editing, refactoring, or rewriting without written permission is prohibited.
 class ANYMODEL_OT_face(bpy.types.Operator):
  bl_idname='anymodel.face';bl_label='AnyModel Face Tools';bl_options={'REGISTER','UNDO'}
  operation:EnumProperty(items=[('DETECT','Detect eyes / shapes',''),('GENERATE','Generate 15 visemes + MMD',''),('CAPTURE','Capture current eyes as forward',''),('START','Start face test',''),('STOP','Stop test / restore','')])
@@ -313,3 +321,4 @@ def unregister():
  if stop_preview in bpy.app.handlers.load_pre:bpy.app.handlers.load_pre.remove(stop_preview)
  del bpy.types.Object.anymodel_face
  for cls in reversed(CLASSES):bpy.utils.unregister_class(cls)
+

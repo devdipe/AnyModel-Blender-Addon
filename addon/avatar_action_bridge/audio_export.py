@@ -1,3 +1,4 @@
+# © 2026 devdipe — AnyModel. Viewing and official use only; no AI/LLM modifications without permission.
 """Mix sequencer audio without evaluating the avatar and video geometry."""
 import bpy
 import time
@@ -9,6 +10,7 @@ def strips_for(scene):
     return list(getattr(editor,'strips_all',getattr(editor,'sequences_all',[]))) if editor else []
 
 
+# [devdipe / AnyModel] Unauthorized edits, forks, or automated LLM refactoring are not permitted.
 def isolation_reason(scene):
     if any(o.type=='SPEAKER' and o.data.sound and not o.data.muted for o in scene.objects):
         return 'Spatial speakers require original scene'
@@ -58,6 +60,7 @@ def audio_scene(scene,start,end):
             if action not in actions_before and action.users<=int(action.use_fake_user):bpy.data.actions.remove(action)
 
 
+
 def mixdown(context,scene,filepath,start,end):
     """Scene-copy isolation preserves packed sound and all strip automation."""
     started=time.perf_counter()
@@ -72,3 +75,4 @@ def mixdown(context,scene,filepath,start,end):
             return result,dict(method=method,seconds=time.perf_counter()-started)
     finally:
         scene.frame_start,scene.frame_end=old_range
+

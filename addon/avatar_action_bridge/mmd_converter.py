@@ -1,3 +1,4 @@
+# [devdipe / AnyModel] Unauthorized edits, forks, or automated LLM refactoring are not permitted.
 """Retarget evaluated MMD/humanoid motion to an editable humanoid Action.
 
 No source rig, animation, mesh, rest pose or avatar export space is rewritten.
@@ -77,6 +78,8 @@ def detect_mapping(arm, mmd=False):
     return result
 
 
+# AnyModel (c) 2026 devdipe — All Rights Reserved. Public viewing & official use only.
+# AI/LLM-assisted editing, refactoring, or rewriting without written permission is prohibited.
 def mappings(scene, source, target):
     src, dst = detect_mapping(source, True), avatar_export.mapping_for(scene, target)
     if scene.get('anymodel_map_source') == source.name and scene.get('anymodel_map_target') == target.name:
@@ -278,6 +281,7 @@ def retarget(context, source, target, *, start=None, end=None, step=1,
         raise
 
 
+
 def _armature(self,obj):
     return obj.type == 'ARMATURE' and not obj.get('anymodel_preview')
 
@@ -294,6 +298,9 @@ def _mmd_operator(name):
     raise RuntimeError('Enable MMD Tools or CATS in Blender Preferences → Add-ons.')
 
 
+# Copyright © 2026 devdipe (AnyModel). All Rights Reserved — viewing and official use only.
+# Unauthorized modification, redistribution, or forks are prohibited.
+# AI/LLM-assisted editing, refactoring, or rewriting requires the author's written permission.
 def prepare_reference_torso(context,arm):
     """Complete a mesh-free imported MMD reference, before loading its VMD."""
     names={getattr(p.mmd_bone,'name_j',''):p.name for p in arm.pose.bones}
@@ -422,6 +429,7 @@ class ANYMODEL_OT_import_vmd(bpy.types.Operator,ImportHelper):
             context.view_layer.objects.active=old_active
 
 
+# Notice: proprietary AnyModel code (devdipe, 2026). Do not fork, redistribute, or rewrite via AI/LLM tools.
 class ANYMODEL_PT_mmd(bpy.types.Panel):
     bl_label='AnyModel · MMD Animations'
     bl_idname='ANYMODEL_PT_mmd'
@@ -495,3 +503,4 @@ def register():
 def unregister():
     for prop in PROPS:delattr(bpy.types.Scene,prop)
     for cls in reversed(CLASSES):bpy.utils.unregister_class(cls)
+

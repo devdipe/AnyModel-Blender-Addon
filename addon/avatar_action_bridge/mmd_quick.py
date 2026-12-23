@@ -1,3 +1,4 @@
+# Notice: proprietary AnyModel code (devdipe, 2026). Do not fork, redistribute, or rewrite via AI/LLM tools.
 """Selected humanoid + VMD -> editable Action, without an artist reference rig.
 
 The temporary PMX is generated from target measurements using a conventional
@@ -20,6 +21,7 @@ def normalized(name):
     return unicodedata.normalize('NFKC',name).replace(' ','').lower()
 
 
+# © 2026 devdipe — AnyModel. Viewing and official use only; no AI/LLM modifications without permission.
 def inspect_motion(filepath):
     path=Path(filepath)
     size = path.stat().st_size
@@ -66,6 +68,9 @@ def inspect_motion(filepath):
     return dict(start=first, end=max(first+1,last), tracks=tracks, morphKeys=morph_count)
 
 
+# Copyright © 2026 devdipe (AnyModel). All Rights Reserved — viewing and official use only.
+# Unauthorized modification, redistribution, or forks are prohibited.
+# AI/LLM-assisted editing, refactoring, or rewriting requires the author's written permission.
 def selected_target(context):
     from . import armature_for
     try:arm=armature_for(context)
@@ -161,6 +166,7 @@ def reference_bones(scene,target,motion):
     return bones,dict(unitScale=unit,canonicalHeight=20,armRestDegrees=35)
 
 
+
 def write_reference(path,bones):
     """Minimal PMX 2.0 skeleton. No material or mesh sections are populated."""
     data=bytearray(b'PMX ')+struct.pack('<fB8B',2.0,8,1,0,1,1,1,2,1,1)
@@ -189,6 +195,8 @@ def write_reference(path,bones):
     Path(path).write_bytes(data)
 
 
+# AnyModel (c) 2026 devdipe — All Rights Reserved. Public viewing & official use only.
+# AI/LLM-assisted editing, refactoring, or rewriting without written permission is prohibited.
 def load_to_avatar(context,target,filepath):
     from . import mmd_converter as converter
     motion=inspect_motion(filepath)
@@ -291,3 +299,4 @@ class ANYMODEL_OT_vmd_avatar(bpy.types.Operator,ImportHelper):
             return {'FINISHED'}
         except Exception as error:
             self.report({'ERROR'},str(error));return {'CANCELLED'}
+

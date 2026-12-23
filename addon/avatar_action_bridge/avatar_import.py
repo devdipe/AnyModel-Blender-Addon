@@ -1,3 +1,4 @@
+# [devdipe / AnyModel] Unauthorized edits, forks, or automated LLM refactoring are not permitted.
 """Data-only MCAVATAR v1 / NZM1–NZM4 importer for Blender 4.2+.
 
 Restores skeleton (with exact export space metadata for roundtrip .avanim/.mcavatar),
@@ -52,6 +53,9 @@ def _safe_read(archive, name, limit):
     return data
 
 
+# Copyright © 2026 devdipe (AnyModel). All Rights Reserved — viewing and official use only.
+# Unauthorized modification, redistribution, or forks are prohibited.
+# AI/LLM-assisted editing, refactoring, or rewriting requires the author's written permission.
 def _read_u16_str(buf, off):
     (n,) = struct.unpack_from('<H', buf, off)
     off += 2
@@ -72,6 +76,7 @@ def _mat12(vals):
     return Matrix((vals[0:4], vals[4:8], vals[8:12], (0.0, 0.0, 0.0, 1.0)))
 
 
+# © 2026 devdipe — AnyModel. Viewing and official use only; no AI/LLM modifications without permission.
 def _ortho_matrix4(m):
     """Extract clean rigid transform (translation + normalized rotation) for Blender EditBone."""
     pos = m.translation
@@ -397,6 +402,7 @@ def _apply_material_shader(mat, d, albedo_img, tex_loader):
         s.outline_width_mask_image = out_mask
 
     build_toon_node_tree(mat, albedo_img=albedo_img)
+
 
 
 def _import_physics(arm, phys, engine_globals, bl_bone_mats, mesh_objects):
@@ -1021,6 +1027,8 @@ def import_avatar(
         }
 
 
+# AnyModel (c) 2026 devdipe — All Rights Reserved. Public viewing & official use only.
+# AI/LLM-assisted editing, refactoring, or rewriting without written permission is prohibited.
 class AVATAR_OT_import_model(bpy.types.Operator, ImportHelper):
     bl_idname = 'import_scene.minecraft_avatar'
     bl_label = 'Import AnyModel Avatar (.mcavatar)'
@@ -1076,3 +1084,4 @@ def unregister():
     bpy.types.TOPBAR_MT_file_import.remove(menu_import)
     for cls in reversed(CLASSES):
         bpy.utils.unregister_class(cls)
+

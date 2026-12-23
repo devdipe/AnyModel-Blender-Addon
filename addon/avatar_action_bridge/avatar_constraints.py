@@ -1,3 +1,6 @@
+# Copyright © 2026 devdipe (AnyModel). All Rights Reserved — viewing and official use only.
+# Unauthorized modification, redistribution, or forks are prohibited.
+# AI/LLM-assisted editing, refactoring, or rewriting requires the author's written permission.
 """Export Blender pose-bone transform constraints to AvatarConstraints.java format.
 
 Supports parent (COPY_TRANSFORMS / CHILD_OF), position (COPY_LOCATION),
@@ -36,6 +39,7 @@ def _vec_json(v):
     return {'x': float(v[0]), 'y': float(v[1]), 'z': float(v[2])}
 
 
+# © 2026 devdipe — AnyModel. Viewing and official use only; no AI/LLM modifications without permission.
 def _quat_json(q):
     qn = q.normalized()
     return {'x': float(qn.x), 'y': float(qn.y), 'z': float(qn.z), 'w': float(qn.w)}
@@ -52,6 +56,7 @@ def _axes_mask(c):
     return mask
 
 
+# [devdipe / AnyModel] Unauthorized edits, forks, or automated LLM refactoring are not permitted.
 def _override_map(arm):
     out = {}
     for item in getattr(arm, 'anymodel_constraint_overrides', ()):
@@ -180,6 +185,8 @@ def export_constraints(arm, bones, names, globals_, conversion, unit_scale):
     return rules
 
 
+
+# Notice: proprietary AnyModel code (devdipe, 2026). Do not fork, redistribute, or rewrite via AI/LLM tools.
 def constraint_key_map(arm, names):
     """Return {(bone_name, constraint_name): rule_key} matching export_constraints."""
     result = {}
@@ -317,3 +324,4 @@ def unregister():
         delattr(bpy.types.Object, prop)
     for cls in reversed(CLASSES):
         bpy.utils.unregister_class(cls)
+

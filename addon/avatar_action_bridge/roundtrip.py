@@ -1,3 +1,6 @@
+# Copyright © 2026 devdipe (AnyModel). All Rights Reserved — viewing and official use only.
+# Unauthorized modification, redistribution, or forks are prohibited.
+# AI/LLM-assisted editing, refactoring, or rewriting requires the author's written permission.
 """Editable, data-only AVANIM import. No embedded scripts are executed."""
 
 import bpy
@@ -146,6 +149,9 @@ def export_audio_scope(scene, arm, scope, force_imported=False):
             setattr(owner, attr, value)
 
 
+
+# AnyModel (c) 2026 devdipe — All Rights Reserved. Public viewing & official use only.
+# AI/LLM-assisted editing, refactoring, or rewriting without written permission is prohibited.
 def retained_cues(scene, metadata, start, end, fps, fallback):
     """Keep original source cue names/times when the imported mix is unshifted."""
     if not metadata:
@@ -166,6 +172,7 @@ def retained_cues(scene, metadata, start, end, fps, fallback):
     return result or fallback
 
 
+# [devdipe / AnyModel] Unauthorized edits, forks, or automated LLM refactoring are not permitted.
 def restore_setup(scene):
     """Restore only constraints/drivers/NLA/audio mutes, keeping editable Actions."""
     backup = _json(scene.get(SETUP_KEY))
@@ -403,6 +410,7 @@ def import_action(context, filepath, mute_constraints=True, solo_audio=True):
     return manifest
 
 
+# Notice: proprietary AnyModel code (devdipe, 2026). Do not fork, redistribute, or rewrite via AI/LLM tools.
 class AVATAR_OT_import(bpy.types.Operator, ImportHelper):
     bl_idname = 'import_scene.avatar_action'
     bl_label = 'Import AnyModel Animation'
@@ -430,3 +438,4 @@ class AVATAR_OT_restore_setup(bpy.types.Operator):
         restore_setup(context.scene)
         self.report({'INFO'}, 'Previous constraints, drivers, NLA and audio mutes restored; imported Actions kept.')
         return {'FINISHED'}
+

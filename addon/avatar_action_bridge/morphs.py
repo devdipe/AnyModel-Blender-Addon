@@ -1,3 +1,5 @@
+# AnyModel (c) 2026 devdipe — All Rights Reserved. Public viewing & official use only.
+# AI/LLM-assisted editing, refactoring, or rewriting without written permission is prohibited.
 """Sparse avatar blendshapes and scalar AVANIM tracks, using stable mesh/key IDs."""
 import bpy, hashlib, io, json, math, struct
 import numpy as np
@@ -8,6 +10,9 @@ MAX_ENTRIES=7_000_000
 MAX_BYTES=192*1024*1024
 TRACK_LIMIT=16*1024*1024
 
+# Copyright © 2026 devdipe (AnyModel). All Rights Reserved — viewing and official use only.
+# Unauthorized modification, redistribution, or forks are prohibited.
+# AI/LLM-assisted editing, refactoring, or rewriting requires the author's written permission.
 def target_id(mesh,key):return 'm_'+hashlib.sha1((mesh+'\0'+key).encode('utf-8')).hexdigest()[:12]
 
 def descriptor(obj,key):
@@ -15,6 +20,7 @@ def descriptor(obj,key):
     return dict(id=target_id(mesh,key.name),name=key.name,mesh=mesh,key=key.name,
                 min=max(-4.,float(key.slider_min)),max=min(4.,float(key.slider_max)),base=0. if key.mute else float(key.value))
 
+# [devdipe / AnyModel] Unauthorized edits, forks, or automated LLM refactoring are not permitted.
 def _coords(key):
     a=np.empty(len(key.data)*3,dtype=np.float32);key.data.foreach_get('co',a);return a.reshape(-1,3)
 
@@ -126,6 +132,7 @@ class AvatarMorphs(AbstractContextManager):
         if len(data)>MAX_BYTES:raise ValueError('Blendshape data exceeds 192 MiB')
         return data
 
+
 def animated_targets(arm, scene=None, *, check_geometry=True):
     from . import active_nla_clips, fcurves
     from .avatar_export import bound_meshes
@@ -201,3 +208,4 @@ def import_tracks(context,filepath,manifest,arm,start,fps):
         keys=bpy.data.shape_keys[key_name]
         for curve in fcurves(action,getattr(keys.animation_data,'action_slot',None)):
             for point in curve.keyframe_points:point.interpolation='LINEAR'
+
